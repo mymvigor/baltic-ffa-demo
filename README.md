@@ -140,4 +140,4 @@ Export Excel generates Daily Report, P&L History, Transaction History and BFA Pr
 
 ## Comprehensive workbench update
 
-Core market charts now appear together; Market Research retains the automatic correlation heatmaps. Price Explorer supports a separate observed-pair Difference with trailing bands. Simulation and Live Trading are isolated; contract charts default to Current Position with All History available. Trade saves remain explicit and independent. See UPLOAD_GUIDE.md in the delivery package for private schedules, migration and permissions. Forecast formulas are unchanged.
+Core market charts now appear together; Market Research retains the automatic correlation heatmaps. Price Explorer uses one chart controlled by Compare Mode; Difference uses selected-interval paired quotes with fixed 5%/50%/95% horizontal references. Simulation and Live Trading are isolated; contract charts default to Current Position with All History available. Trade saves remain explicit and independent. See UPLOAD_GUIDE.md in the delivery package for private schedules, migration and permissions. Forecast formulas are unchanged.
