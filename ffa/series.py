@@ -34,7 +34,7 @@ def ordered_series(candidates,labels,last):
         row=candidates[leg][1].iloc[-1]
         if leg[2]=='Spot':return (0,len(leg)!=8,-int(leg[-1]) if len(leg)==10 else 0,labels[leg])
         if leg[6]=='Rolling':return (1,len(leg)!=8,0,labels[leg])
-        return (2,row.delivery_end<pd.Timestamp(last),abs((row.delivery_start-pd.Timestamp(last)).days),labels[leg])
+        return (2,row.delivery_end<pd.Timestamp(last),{'month':0,'quarter':1,'year':2}.get(row.tenor,3),abs((row.delivery_start-pd.Timestamp(last)).days),labels[leg])
     return sorted(candidates,key=priority)
 
 
@@ -50,6 +50,7 @@ def source_frame(leg,candidates,days,bounds):
         data['kind']='Spot';data['roll_from']=data['roll_to']=None
     data=data.loc[raw.quote_day.min():raw.quote_day.max()].copy()
     data['observed_day']=pd.Series(data.index,index=data.index).where(data.price.notna())
+    data['quote_day']=data.index
     data['Observed']=data.index.strftime('%d %b %Y')
     return data
 

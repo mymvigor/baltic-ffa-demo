@@ -18,7 +18,7 @@ def test_single_page_default_sections_and_no_writes_while_browsing(monkeypatch):
     next(w for w in app.sidebar.radio if w.label=='Navigation').set_value('POSITIONS').run()
     assert not app.exception
     assert [s.value for s in app.subheader]==['Account Overview','Open Positions','Trade Entry','Account P&L','Contract P&L','Trade History']
-    assert not app.get('segmented_control') and not app.expander
+    assert {w.label for w in app.get('segmented_control')}=={'Account','Contract P&L history'} and not app.expander
     assert not any(w.label in ('+ Trade','Save to GitHub','Apply to draft') for w in app.button)
     assert not any(w.label in ('Vessel','Contracts','Period','Display / export dates') for w in [*app.multiselect,*app.selectbox,*app.date_input])
     assert any('No saved transactions' in w.value for w in app.caption)
@@ -138,7 +138,7 @@ show()
 """,default_timeout=30).run()
     assert not app.exception and len(app.expander)==1
     assert app.expander[0].label=='Closed Positions (1)' and len(app.get('plotly_chart'))==3
-    key='_positions_'+hashlib.sha256(b'private/pnl-view:ffa-positions').hexdigest()[:20]
+    key='_positions_'+hashlib.sha256(b'private/pnl-view:ffa-positions:simulation').hexdigest()[:20]
     app.session_state[key+'_closed_pnl']=True;app.run()
     assert not app.exception and len(app.get('plotly_chart'))==4
     before=json.loads(app.get('plotly_chart')[-1].proto.spec)
@@ -147,7 +147,10 @@ show()
     app.session_state['request']={'scope':'entry','version':'reopen-click','attempt':1,'payload':payload};app.run()
     assert not app.exception and not app.expander and len(app.get('plotly_chart'))==4
     after=json.loads(app.get('plotly_chart')[-1].proto.spec)
-    assert after['data'][0]['x'][0]==before['data'][0]['x'][0] # first-ever trade, not just reopen date
+    assert after['data'][0]['x'][0].startswith('2026-11-08') # current cycle starts at reopening
+    next(w for w in app.get('segmented_control') if w.label=='Contract P&L history').set_value('All History').run()
+    after=json.loads(app.get('plotly_chart')[-1].proto.spec)
+    assert after['data'][0]['x'][0]==before['data'][0]['x'][0]
     assert after['layout']['uirevision'].split(':')[0]==before['layout']['uirevision'].split(':')[0]
     assert store.puts==1 and len(store.book['trades'])==7
 

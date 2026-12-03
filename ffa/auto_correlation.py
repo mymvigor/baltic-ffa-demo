@@ -121,8 +121,17 @@ def pair_matrix(frames,method,seasonal=False):
     return dict(corr=corr,counts=counts,details=details,shared=shared)
 
 
+def change_transform(data,mode):
+    if not mode.startswith('Changes '):return transform(data,mode)
+    horizon=int(mode.split()[1][:-1]);out=data.copy()
+    # Count the native assessment grid, require every intervening quote and one identity.
+    valid=pd.concat([out.price.shift(i).notna() & out.segment.eq(out.segment.shift(i)) for i in range(horizon+1)],axis=1).all(axis=1)
+    out['price']=(out.price-out.price.shift(horizon)).where(valid)
+    return out
+
+
 def _history_frames(data,anchor,cutoff,mode):
-    prepared=transform(data,mode)
+    prepared=change_transform(data,mode)
     shifted=calendar_index(prepared.index,anchor)
     return mapped(prepared.loc[shifted<=cutoff],anchor)
 
@@ -191,7 +200,7 @@ def bfa_history(version,vessel,product,asof_text,mode,_fixed):
 
 
 @st.cache_data(max_entries=8,show_spinner=False)
-def market_history(version,vessel,product,asof_text,preferences,_fixed,_rolling):
+def market_history(version,vessel,product,asof_text,preferences,_fixed,_rolling,horizon=1):
     asof=pd.Timestamp(asof_text);frames={};definitions=[]
     calendar=sorted(_fixed.loc[_fixed.quote_day.le(asof),'quote_day'].unique())
     start=pd.Timestamp(calendar[-252]) if len(calendar)>=252 else pd.Timestamp(calendar[0]) if calendar else asof
@@ -209,11 +218,11 @@ def market_history(version,vessel,product,asof_text,preferences,_fixed,_rolling)
         near,far=forward_keys(candidates,scope,asof)
         for label,k in [('Spot',spot_key(candidates)),('Near BFA',near),('Far BFA',far)]:
             data=raw_frame(k,candidates,scope,bounds).loc[:asof]
-            frame=transform(data,'Absolute Change').loc[start:asof]
+            frame=change_transform(data,f'Changes {horizon}D').loc[start:asof]
             code=('unavailable' if k is None else 'Spot' if k[2]=='Spot' else candidates[k][0])
             frames[f'{ship} {label}']=frame
             definitions.append(f'{ship} {label}: {chosen} · {code} · {unit_label(*unit)}')
-    result=pair_matrix(frames,'Pearson · absolute daily changes · last 252 assessment sessions · roll jumps excluded')
+    result=pair_matrix(frames,f'Pearson · {horizon}D absolute changes · last 252 assessment sessions · roll jumps excluded')
     for i in range(len(frames)):
         for j in range(len(frames)):
             result['details'][i,j,3]+='<br>'+definitions[i]+'<br>'+definitions[j]
@@ -340,7 +349,8 @@ def historical_sentence(result):
 def automatic_correlation_view(load,first,last,key,stamp,vessel,product,preferences):
     asof=pd.Timestamp(last)
     measure=choice('Historical Comparison',['Price Levels','Price Changes'],key+'_historical_measure',control='segmented_control')
-    mode='Price / Level' if measure=='Price Levels' else 'Absolute Change'
+    horizon=choice('Change horizon',[1,5,10,20],key+'_change_horizon',1,control='segmented_control',format_func=lambda n:f'{n}D') if measure=='Price Changes' else 1
+    mode='Price / Level' if measure=='Price Levels' else f'Changes {horizon}D'
     current=load(first,last,wide=False)
     version=(stamp,len(current.fixed),len(current.rolling),str(current.fixed.quote_day.min()),str(current.fixed.quote_day.max()))
     st.markdown('**Spot Historical Correlation**')
@@ -358,7 +368,7 @@ def automatic_correlation_view(load,first,last,key,stamp,vessel,product,preferen
     with st.spinner('Updating cross-market relationships…'):
         wide=load((asof-pd.Timedelta(days=400)).date(),asof.date(),wide=True)
         market_version=(stamp,len(wide.fixed),len(wide.rolling),str(wide.fixed.quote_day.min()),str(wide.fixed.quote_day.max()))
-        market=market_history(market_version,vessel,product,str(asof.date()),tuple((k,tuple(v)) for k,v in preferences.items()),wide.fixed,wide.rolling)
+        market=market_history(market_version,vessel,product,str(asof.date()),tuple((k,tuple(v)) for k,v in preferences.items()),wide.fixed,wide.rolling,horizon)
     heatmap(market,key+'_auto_market')
     pairs=[(market['corr'].iloc[i,j],i,j) for i in range(len(market['corr'])) for j in range(i) if np.isfinite(market['corr'].iloc[i,j])]
     strong=[(r,i,j) for r,i,j in pairs if abs(r)>=.7]

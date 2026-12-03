@@ -7,6 +7,7 @@ from plotly.subplots import make_subplots
 from .positions import EPS,ordered
 from .quote_views import UP,DOWN,FLAT,bars
 from .ui import chart,date_axis,display
+from .preferences import choice
 
 
 def contract_histories(detail):
@@ -19,6 +20,16 @@ def contract_histories(detail):
         path.loc[path.index[0],'Daily P&L']=path['Total P&L'].iloc[0]
         paths[identity]=path
     return paths
+
+
+def current_cycle(path):
+    """Presentation subset of the same engine replay; never recompute a cost."""
+    out=path[path.Cycle.eq(path.Cycle.iloc[-1])].copy()
+    out['Realized P&L']=out['Cycle Realized P&L'];out['Total P&L']=out['Cycle Total P&L']
+    for column in ('Total P&L','Realized P&L','Unrealized P&L'):
+        daily='Daily P&L' if column=='Total P&L' else 'Daily '+column
+        out[daily]=out[column].diff();out.loc[out.index[0],daily]=out[column].iloc[0]
+    return out
 
 
 def position_events(trades):
@@ -65,7 +76,7 @@ def combination_chart(path,events):
                         hovertemplate='%{x|%d %b %Y}<br>%{customdata[1]}<br>End-of-day Total: $%{y:+,.2f}<extra></extra>',row=1,col=1)
     date_axis(fig,(path.Date.min(),path.Date.max()))
     fig.update_xaxes(rangeslider_visible=False,row=1,col=1)
-    fig.update_xaxes(rangeslider_visible=True,row=2,col=1)
+    fig.update_xaxes(rangeslider_visible=False,row=2,col=1)
     fig.update_yaxes(title_text='P&L · USD',row=1,col=1)
     fig.update_yaxes(title_text='Daily · USD',tickformat='+,.0f',gridcolor='#e7edf3',row=2,col=1)
     fig.add_hline(y=0,line_width=1,line_color='#aebfcd',row=1,col=1)
@@ -81,7 +92,7 @@ def contract_header(row):
         return f'<span><span style="color:#718292;font-size:.78rem">{label}</span><br><strong style="{style}">{html.escape(value)}</strong></span>'
     net=row['Net Position'];side='Long' if net>EPS else 'Short' if net<-EPS else 'Closed'
     st.markdown(f'**{html.escape(str(row.Vessel))} {html.escape(str(row.Contract))}** · {html.escape(str(row.Benchmark))}')
-    fields=[item('Position',side),item('Net Position',f'{net:+g} days'),item('Average Cost',money(row['Average Cost']) if abs(net)>EPS else '—'),item('Latest BFA',money(row.BFA))]
+    fields=[item('Position',side),item('Net Position',f'{net:+g} {row.get("Quantity Unit","days")}'),item('Average Cost',money(row['Average Cost']) if abs(net)>EPS else '—'),item('Latest BFA',money(row.BFA))]
     for label in ('Daily P&L','Realized P&L','Unrealized P&L','Total P&L'):
         value=row[label];color=UP if pd.notna(value) and value>0 else DOWN if pd.notna(value) and value<0 else FLAT
         fields.append(item(label,money(value,True),color))
@@ -95,7 +106,10 @@ def contract_pnl(paths,trades,key):
     active=[identity for identity,path in paths.items() if abs(path['Net Position'].iloc[-1])>EPS]
     closed=[identity for identity in paths if identity not in active]
     def render(identity):
-        path=paths[identity];row=path.iloc[-1];markers=contract_events(path,events.get(identity,pd.DataFrame(columns=['Date','Event','Net','Description'])))
+        path=paths[identity]
+        if view=='Current Position' and identity in active and 'Cycle' in path:
+            path=current_cycle(path)
+        row=path.iloc[-1];markers=contract_events(path,events.get(identity,pd.DataFrame(columns=['Date','Event','Net','Description'])))
         contract_header(row)
         # A closed chart ends at the final close/settlement, avoiding years of
         # a flat post-close tail. Reopened contracts always use the entire path.
@@ -105,6 +119,7 @@ def contract_pnl(paths,trades,key):
         chart_key=key+'_contract_'+hashlib.sha256(identity.encode()).hexdigest()[:16]
         display(combination_chart(path,markers),chart_key)
     st.subheader('Contract P&L')
+    view=choice('Contract P&L history',['Current Position','All History'],key+'_pnl_scope','Current Position',control='segmented_control')
     for identity in active:render(identity)
     if not active:st.caption('No open positions. Closed contract histories remain available below.')
     if closed:

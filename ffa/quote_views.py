@@ -65,10 +65,10 @@ def bfa_table(fixed, asof, n=5, identities=None):
         color={}
         for d in dates:
             label=pd.Timestamp(d).strftime('%d %b %Y');row[label]=s.get(d,np.nan);color[label]=signed_style(delta.get(d,np.nan))
-        row.update({'Change':delta.iloc[-1] if len(s)>1 else np.nan,'1D %':pct.iloc[-1] if len(s)>1 else np.nan,
+        row.update({'Latest BFA':s.iloc[-1] if len(s) else np.nan,'5D Change':s.iloc[-1]-s.iloc[-6] if len(s)>=6 else np.nan,'Change':delta.iloc[-1] if len(s)>1 else np.nan,'1D %':pct.iloc[-1] if len(s)>1 else np.nan,
                     '5D %':100*(s.iloc[-1]/s.iloc[-6]-1) if len(s)>=6 and abs(s.iloc[-6])>1e-12 else np.nan,
                     'Quote Date':s.index[-1] if len(s) else pd.NaT})
-        for col in ['Change','1D %','5D %']:color[col]=signed_style(row[col])
+        for col in ['Change','1D %','5D Change','5D %']:color[col]=signed_style(row[col])
         values.append(row);colors.append(color)
     if not values:return pd.DataFrame(),pd.DataFrame()
     data=pd.DataFrame(values);style=pd.DataFrame(colors).reindex(columns=data.columns).fillna('')
@@ -87,7 +87,8 @@ def recent_bfa(fixed, asof, key):
     selected=multi('Contracts',list(labels),key+'_bfa_contracts',defaults,len(labels),format_func=labels.get)
     data,styles=bfa_table(fixed,asof,n,selected)
     if data.empty:st.info('Select contracts with stored quotes.');return
+    data=data.rename(columns={'Change':'1D Change'});styles=styles.rename(columns={'Change':'1D Change'})
     formats={c:'{:,.0f}' for c in data if c not in ['Contract','Quote Date']}
-    formats.update({'Change':'{:+,.0f}','1D %':'{:+.2f}%','5D %':'{:+.2f}%','Quote Date':lambda d:d.strftime('%d %b %Y') if pd.notna(d) else '—'})
+    formats.update({'1D Change':'{:+,.0f}','5D Change':'{:+,.0f}','1D %':'{:+.2f}%','5D %':'{:+.2f}%','Quote Date':lambda d:d.strftime('%d %b %Y') if pd.notna(d) else '—'})
     st.dataframe(data.style.format(formats,na_rep='—').apply(lambda _:styles,axis=None),hide_index=True,width='stretch')
     st.caption('Changes use each fixed contract’s previous valid quotes. Blank cells are missing quotes; Quote Date identifies stale marks.')

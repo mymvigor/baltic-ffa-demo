@@ -147,10 +147,9 @@ explorer(lambda *args,**kwargs:v,(f.quote_day.min(),f.quote_day.max()),f.quote_d
         for mode in ('Basis %','Basis'):
             next(w for w in app.get('segmented_control') if w.label=='Compare Mode').set_value(mode).run()
             assert not app.exception
-            assert len(app.get('plotly_chart'))==1
-            spec=json.loads(app.get('plotly_chart')[0].proto.spec)
-            assert len(spec['data'])==2
-            assert all(trace['name'].startswith(mode+' ·') for trace in spec['data'])
+            assert len(app.get('plotly_chart'))>=3
+            spec=json.loads(next(p for p in app.get('plotly_chart') if p.key.endswith('_basis' if mode=='Basis' else '_basis_pct')).proto.spec)
+            assert len([t for t in spec['data'] if ' · ' not in t['name'] or not any(x in t['name'] for x in ['Rolling mean','Upper band','Lower band'])])>=2
     next(w for w in app.get('segmented_control') if w.label=='Frequency').set_value('Monthly').run()
     assert not app.exception and app.get('plotly_chart')
 

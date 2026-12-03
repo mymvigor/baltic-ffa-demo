@@ -24,7 +24,10 @@ def validate_trade(trade):
     for k in ('price','days','fees'):
         v=float(trade.get(k,0))
         if not math.isfinite(v) or v<0 or (k=='days' and v<=0):raise ValueError(f'Invalid {k}.')
-    if trade['currency']!='USD' or trade['unit']!='day':raise ValueError('Days-based P&L requires USD/day contracts. Other units cannot be treated as days.')
+    if trade['currency']!='USD' or trade['unit'] not in ('day','tonne'):raise ValueError('P&L requires USD/day in days or USD/tonne in tonnes; no assumed lot multiplier.')
+    expected='days' if trade['unit']=='day' else 'tonnes'
+    if trade.get('quantity_unit',expected)!=expected or float(trade.get('multiplier',1))!=1:
+        raise ValueError('Quantity must be the actual days or tonnes exposure, with multiplier 1; lots cannot be inferred.')
     if d>pd.Timestamp(trade['delivery_end']):raise ValueError('Trade date is after contract expiry.')
     return trade
 
@@ -58,7 +61,7 @@ def settlement_values(trades, fixed, asof):
     found={}
     for t in trades:
         k=t['contract']
-        if k in found or t['tenor']!='month' or t['product'] not in SUPPORTED:continue
+        if k in found or t['tenor']!='month' or t['product'] not in SUPPORTED or t['unit']!='day':continue
         end=pd.Timestamp(t['delivery_end']);cal=sessions(end.to_period('M'))
         if cal is None or pd.Timestamp(asof)<cal[-1]:continue
         spot=fixed[fixed.vessel.eq(t['vessel']) & fixed['product'].eq(t['product']) & fixed.kind.eq('Spot') &
@@ -83,13 +86,21 @@ def calculate(trades, fixed, asof, settlements=None):
     first=pd.Timestamp(trades[0]['date'])
     dates=sorted(set(rows.loc[rows.quote_day.ge(first),'quote_day']) | {pd.Timestamp(t['date']) for t in trades} |
                  {pd.Timestamp(v[0]) for v in official.values() if first<=pd.Timestamp(v[0])<=asof} | {asof})
-    state={k:{'net':0.0,'cost':0.0,'realized':0.0,'settled':False} for k in contracts}
+    state={k:{'net':0.0,'cost':0.0,'realized':0.0,'settled':False,'cycle':0,'cycle_start':pd.NaT,'cycle_base':0.0} for k in contracts}
     history=[];details=[];cursor=0;previous=0.0;activated=set()
     for date in dates:
         while cursor<len(trades) and pd.Timestamp(trades[cursor]['date'])<=date:
             t=trades[cursor];s=state[t['contract']]
             if s['settled']:raise ValueError('A transaction occurs after verified final settlement.')
-            apply_trade(s,t);activated.add(t['contract']);cursor+=1
+            before=s['net'];realized=s['realized']
+            apply_trade(s,t)
+            if abs(before)<EPS or before*s['net']<0:
+                s['cycle']+=1;s['cycle_start']=pd.Timestamp(t['date'])
+                # A reversal closes the old cycle and opens only its residual.
+                # Allocate that fill's fee pro rata to closed/open quantities.
+                opening_fee=float(t.get('fees',0))*abs(s['net'])/float(t['days'])
+                s['cycle_base']=realized if abs(before)<EPS else s['realized']+opening_fee
+            activated.add(t['contract']);cursor+=1
         dayrows=[]
         for k,s in state.items():
             t=contracts[k];settle=official.get(k)
@@ -106,15 +117,27 @@ def calculate(trades, fixed, asof, settlements=None):
                 dayrows.append({'Date':date,'Contract ID':k,'Vessel':t['vessel'],'Benchmark':t['product'],
                                 'Contract':t.get('label',k),'Net Position':s['net'],'Average Cost':s['cost'] if abs(s['net'])>EPS else np.nan,
                                 'BFA':mark,'Quote Date':markdate,'Realized P&L':s['realized'],'Unrealized P&L':unreal,
-                                'Total P&L':s['realized']+unreal,'Status':status})
+                                'Total P&L':s['realized']+unreal,'Status':status,
+                                'Quantity Unit':'days' if t['unit']=='day' else 'tonnes',
+                                'Cycle':s['cycle'],'Cycle Start':s['cycle_start'],
+                                'Cycle Realized P&L':s['realized']-s['cycle_base'],
+                                'Cycle Total P&L':s['realized']-s['cycle_base']+unreal})
         table=pd.DataFrame(dayrows)
         total=table['Total P&L'].sum(min_count=len(table)) if len(table) else 0.0
         daily=total-previous if pd.notna(total) and pd.notna(previous) else np.nan
         history.append({'Date':date,'Realized P&L':table['Realized P&L'].sum(),'Unrealized P&L':table['Unrealized P&L'].sum(min_count=len(table)),
-                        'Total P&L':total,'Daily P&L':daily,'Gross Days':table['Net Position'].abs().sum(),
-                        'Net Position':table['Net Position'].sum(),'Valuation Complete':bool(table['Total P&L'].notna().all())})
+                        'Total P&L':total,'Daily P&L':daily,'Gross Days':table.loc[table['Quantity Unit'].eq('days'),'Net Position'].abs().sum(),
+                        'Gross Tonnes':table.loc[table['Quantity Unit'].eq('tonnes'),'Net Position'].abs().sum(),
+                        'Net Position':table['Net Position'].sum() if table['Quantity Unit'].nunique()==1 else np.nan,'Valuation Complete':bool(table['Total P&L'].notna().all())})
         details.extend(dayrows);previous=total
-    detail=pd.DataFrame(details);return detail[detail.Date.eq(asof)].copy(),pd.DataFrame(history),detail
+    detail=pd.DataFrame(details);history=pd.DataFrame(history)
+    for column in ('Realized P&L','Unrealized P&L'):
+        daily='Daily '+column
+        history[daily]=history[column].diff();history.loc[0,daily]=history[column].iloc[0]
+        detail[daily]=detail.groupby('Contract ID',sort=False)[column].diff()
+        first_rows=~detail['Contract ID'].duplicated()
+        detail.loc[first_rows,daily]=detail.loc[first_rows,column]
+    return detail[detail.Date.eq(asof)].copy(),history,detail
 
 
 def risk_state(positions, limit):

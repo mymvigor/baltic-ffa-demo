@@ -81,5 +81,5 @@ def test_combined_chart_has_three_curves_daily_bars_and_one_shared_slider():
     assert [t.name for t in fig.data]==['Total','Realized','Unrealized','Daily','Position events']
     assert all(t.yaxis=='y' for t in fig.data[:3]) and fig.data[3].yaxis=='y2'
     assert fig.layout.xaxis.matches=='x2'
-    assert not fig.layout.xaxis.rangeslider.visible and fig.layout.xaxis2.rangeslider.visible
+    assert not fig.layout.xaxis.rangeslider.visible and not fig.layout.xaxis2.rangeslider.visible
     assert list(fig.data[0].y)==list(path['Total P&L']) and list(fig.data[3].y)==list(path['Daily P&L'])

@@ -11,7 +11,7 @@ from ffa.analytics import frame
 from ffa.demo import data as demo_data
 from ffa.history import read_history, read_manifest
 from ffa.model import VESSELS
-from ffa.preferences import calendar, choice, multi, persist_preferences, restore_preferences, toggle
+from ffa.preferences import calendar, choice, multi, persist_preferences, restore_preferences, reset_preferences, toggle
 from ffa.refresh import refresh_conclusion, start_refresh
 from ffa.store import connect, market
 from ffa.correlation import correlation_view
@@ -103,6 +103,9 @@ def assessment_window(first, last, key, research=False):
 
 def show_status(status, vessel, live, fallback):
     row = next((item for item in status if item["vessel"] == vessel), {})
+    for kind,check in row.get('assessments',{}).items():
+        st.sidebar.caption(f"{kind} · {check.get('latest_day') or 'No quote'} · {check.get('status','Unknown')}")
+        if check.get('succeeded_at'):st.sidebar.caption(f"{kind} last sync · {pd.Timestamp(check['succeeded_at']):%d %b %H:%M} UTC")
     state = {"ok": "Up to date", "partial": "Partial update", "failed": "Sync failed",
              "pending": "Awaiting sync"}.get(row.get("status"), "Awaiting sync" if live else "Demo")
     if fallback:
@@ -160,6 +163,7 @@ def refresh_control(repo, token):
 def main():
     st.markdown(STYLE, unsafe_allow_html=True)
     restore_preferences()
+    reset_preferences()
     try:
         live = st.secrets.get("mode") == "live"
     except FileNotFoundError:
@@ -174,13 +178,7 @@ def main():
         vessel=st.session_state.get('_last_market_vessel','PMX') if selected_page=='POSITIONS' else selected_page
         if selected_page!='POSITIONS':st.session_state['_last_market_vessel']=vessel
         benchmark_area = st.container()
-        if live:
-            dispatch_token = st.secrets.get("github_actions_token")
-            if dispatch_token:
-                refresh_control(st.secrets["github_repo"], dispatch_token)
-            else:
-                st.caption("Section Refresh buttons reload saved quotes.")
-                st.caption("Baltic sync is not configured for this app.")
+        if live:st.caption('Saved quotes update automatically. Refresh reloads GitHub data.')
 
     archive = {}
     repo = credential_id = token = revision = data_revision = None
@@ -210,6 +208,21 @@ def main():
             st.warning("Historical assessments are temporarily unavailable. Showing the latest feed.")
     else:
         fixed, rolling, status, data_revision = read_demo()
+    if live:
+        @st.fragment(run_every='120s')
+        def watch_market():
+            try:
+                fresh=read_live(repo,credential_id,token)
+                if fresh[3]!=data_revision:
+                    st.session_state['_last_feed']=fresh
+                    st.rerun(scope='app')
+            except Exception:st.caption('Automatic quote check unavailable; last loaded data is retained.')
+        watch_market()
+    if live:
+        from ffa.freshness import audit
+        current_status=next((s for s in status if s.get('vessel')==vessel),{})
+        evaluated=audit({'quotes':dict(enumerate(fixed.to_dict('records'))),'status':{vessel:current_status}},vessel,failed=current_status.get('status')=='failed')
+        status=[dict(s,assessments=evaluated) if s.get('vessel')==vessel else s for s in status]
     show_status(status, vessel, live, fallback)
 
     if not isinstance(fixed, pd.DataFrame):
@@ -238,6 +251,7 @@ def main():
     history_starts = archive.get("first_dates", {}).get(vessel, {})
     global_first = min(fixed.quote_day.min().date(),
                        *(pd.Timestamp(value).date() for value in history_starts.values())) if history_starts else fixed.quote_day.min().date()
+    global_first=min([global_first,*[pd.Timestamp(d).date() for values in archive.get('first_dates',{}).values() for d in values.values()]])
     observed_days = market_data.loc[market_data["product"].eq(product), "quote_day"]
     first = min(observed_days.min().date(), pd.Timestamp(history_starts.get(product, observed_days.min())).date())
     last = observed_days.max().date()
@@ -266,8 +280,11 @@ def main():
         if not years:
             return frame([])
         try:
-            return read_history(repo, credential_id, revision, years, warmup, end, token,
-                                vessel=scope_vessel, product=scope_product)
+            history=read_history(repo, credential_id, revision, years, warmup, end, token,
+                                 vessel=scope_vessel, product=scope_product)
+            if history.attrs.get('missing_years'):
+                st.caption('Some archive years are unavailable: '+', '.join(map(str,history.attrs['missing_years']))+'. Available observations are retained; missing quotes are not filled.')
+            return history
         except Exception:
             st.warning("Historical assessments are temporarily unavailable. Showing the latest feed.")
             missing = frame([])
@@ -324,24 +341,22 @@ def main():
         key = f"{vessel}_spot_{product}"
         panel_refresh("spot")
         current_last=panel_last("spot")
-        study = choice("Spot view", ["Trend", "Seasonality"], key + "_view", control="segmented_control")
-        if study == "Trend":
-            bounds = tuple(d.date() for d in window(first,current_last,key))
-            if bounds[0] <= bounds[1]:
-                view = inputs(*bounds,seasonal=True,module="spot")
-                spot_analysis(view.local, view.days, tuple(pd.Timestamp(day) for day in bounds), key)
-            else:
-                st.info("Choose a start date before the end date.")
-        else:
-            available = sorted({int(y) for y in archive.get("years", []) if first.year <= int(y) <= last.year}
-                               | set(observed_days.dt.year), reverse=True)
-            years = multi("Compare years", available, key+"_years", available[:5], len(available))
-            if years:
-                start = max(first, pd.Timestamp(min(years), 1, 1).date())
-                end = min(last, pd.Timestamp(max(years), 12, 31).date())
-                view = inputs(start,end,seasonal=True,module="spot")
-                spot_series = {leg: source for leg, source in view.local.items() if leg[2] == "Spot"}
-                seasonality(spot_series, view.days, years, key)
+        spot_product='S11TC' if vessel=='SMX' and 'S11TC' in products else product
+        key=f'{vessel}_spot_{spot_product}'
+        scope=module_workspace('spot').fixed
+        actual=scope[scope.vessel.eq(vessel)&scope['product'].eq(spot_product)&scope.kind.eq('Spot')]
+        if actual.empty:st.info('No Spot observations for this exact benchmark.');return
+        current_last=actual.quote_day.max().date()
+        spot_first=min(actual.quote_day.min().date(),pd.Timestamp(history_starts.get(spot_product,actual.quote_day.min())).date())
+        bounds=tuple(d.date() for d in window(spot_first,current_last,key))
+        if bounds[0]>bounds[1]:st.info('Choose a start date before the end date.');return
+        view=module_workspace('spot').view(vessel,spot_product,spot_first,current_last,load_window,seasonal=True)
+        spot_analysis(view.local,view.days,tuple(pd.Timestamp(d) for d in bounds),key)
+        spot_rows=view.fixed[view.fixed.vessel.eq(vessel)&view.fixed['product'].eq(spot_product)&view.fixed.kind.eq('Spot')&view.fixed.price.notna()]
+        available=sorted(spot_rows.quote_day.dt.year.unique().tolist(),reverse=True)
+        years=multi('Compare years',available,key+'_years',available[:5],len(available)) if available else []
+        st.markdown('**Spot Seasonality**')
+        seasonality({leg:source for leg,source in view.local.items() if leg[2]=='Spot'},view.days,years,key,spot_only=True)
         persist_preferences(key)
 
     @st.fragment
@@ -390,17 +405,14 @@ def main():
         section(3, "Forward Market", "Compare prices, spreads and forward curves.")
         key = f"{vessel}_forward_{product}"
         panel_refresh("forward")
-        study = choice("Forward view", ["Price Explorer", "Forward Curve", "Repricing"], key+"_view",
-                       control="segmented_control")
-        if study == "Price Explorer":
-            loader=lambda *args,**kwargs:inputs(*args,module="forward",**kwargs)
-            explorer(loader,(pd.Timestamp(first),pd.Timestamp(panel_last("forward"))),first,panel_last("forward"),key)
-            quotes=inputs(max(first,panel_last('forward')-timedelta(days=150)),panel_last('forward'),module='forward')
-            recent_bfa(quotes.fixed,panel_last('forward'),key)
-        elif study == "Forward Curve":
-            curve_panel()
-        else:
-            changes_panel()
+        curve_panel()
+        st.markdown('**Price Explorer**')
+        loader=lambda *args,**kwargs:inputs(*args,module='forward',**kwargs)
+        explorer(loader,(pd.Timestamp(global_first),pd.Timestamp(panel_last('forward'))),global_first,panel_last('forward'),key)
+        quotes=inputs(max(global_first,panel_last('forward')-timedelta(days=150)),panel_last('forward'),wide=True,module='forward')
+        recent_bfa(quotes.fixed[quotes.fixed.vessel.eq(vessel)],panel_last('forward'),key)
+        with st.expander('Repricing'):
+            if toggle('Show repricing',key+'_repricing'):changes_panel()
         persist_preferences(key)
 
     @st.fragment
@@ -419,7 +431,7 @@ def main():
 
     @st.fragment
     def research_panel():
-        section(4, "Correlation", "Market relationships, seasonal analogies and potential leading signals.")
+        section(4, "Market Research", "Market relationships, seasonal analogies and potential leading signals.")
         key = f"{vessel}_correlation_{product}"
         refresh_version=panel_refresh("correlation")
         current_last=panel_last("correlation")

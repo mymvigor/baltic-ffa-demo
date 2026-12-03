@@ -1,56 +1,50 @@
-# Position Management 更新与部署
+# FFA Workbench — local update and deployment
 
-按2026-11-28最新要求：**Trade Entry点击Save Trades提交新增成交；Trade History下方点击Save Changes提交历史修改和确认删除。两个批次独立，均不自动提交或定时重试。**
+## What changed
 
-两个区域分别显示Unsaved Changes，浏览器独立保留各自草稿。只清空已成功保存的那个区域，另一区域的未保存内容保留。旧版共享草稿会按新增/历史自动分开，沿用原交易ID；不继承旧版自动重试授权。失败后保留内容，需再次点击对应按钮重试；同一批次即使响应丢失，仍通过摘要和交易ID防重复。
+- Five areas: Forecast, Spot Market, Forward Market, Market Research and Position Management. Forecast calculation formulas and historical forecast records were not changed.
+- Spot trend/MA5/MA20/Bollinger bands, daily-change bars and seasonality are visible together. Spot/Forward default to 3M, with separate remembered ranges. Miniature sliders are removed; charts retain pan, zoom and reset.
+- Price Explorer searches all available vessels/benchmarks without an opt-in switch. Price comparison, pair Difference and exact-index Basis / Basis % appear together. Two selected series use A−B; three or more use each other series minus Base. A Base picker appears only for more than two selections. Rolling bands use 60 valid, within-delivery observations (population standard deviation); trailing 5%/95% quantiles are optional. No missing prices are filled.
+- Calendar Overlay retains each historical series' complete stored interval and actual dates on hover. January-start contracts anchor to the preceding calendar year; other fixed contracts anchor to the delivery year. Seasonal Difference is labelled separately from a same-day spread. Unqualified multi-year Spot/Rolling prices remain visible; choose year-specific entries when a seasonal Difference would otherwise be ambiguous.
+- Exact benchmark Spot is required for Basis. S10TC and S11TC remain distinct; no contract or historical index is silently relabelled. Both are searchable when supplied by the feed. No unconfirmed clearing-house conversion of existing trades is invented.
+- Recent BFA Quotes includes latest price/date, 1D and 5D absolute and percentage changes, plus the existing recent daily marks.
+- Market Research retains the four automatic heatmaps and existing independent signal validation. Historical price changes support 1/5/10/20-session changes. Correlation is not presented as predictive accuracy.
+- Browser preferences now restore over temporary loading defaults. Module settings are independent; Reset preferences restores defaults. An open live app checks the saved market-data revision every 120 seconds and rerenders dependent views on change. Refresh reads GitHub only and never starts Baltic collection.
+- Missing archive years no longer discard other available years. Incomplete coverage is labelled, incomplete views are not cached as complete, and missing-file reads have a short retry cache.
 
-成功回执直接更新会话中的正式账本及SHA，并立即重绘持仓、平均成本、风险、账户/合约全部盈亏图和导出入口。历史改动复用原完整账本重放，覆盖最早受影响日期及其后的估值；不修改成本和结算算法，不依赖手动Refresh。保存前和并发合并后仍会逐笔校验风险。
+## Position Management
 
-2026-11-27盈亏展示：Account P&L保留全账户累计曲线、每日红绿柱及原合约排名，不受流水筛选影响。Contract P&L对每个当前持仓自动展开一张组合图：上方Total / Realized / Unrealized曲线，下方Daily柱，共用日期轴。图前显示净持仓、成本、BFA及四项盈亏，默认从该合约首次交易起展示。
+Simulation and Live Trading use independent private files on the existing ffa-positions branch:
 
-全平合约移入Closed Positions折叠区域，展开时才生成其图表。重新建仓恢复原合约图和累计历史，不清零；日期标记区分Open / Close / Reopen / Reverse / Settlement，同日事件共享收盘盈亏点，不冒充盘中盈亏。所有图复用同一次账本估值，金额、费用及结算算法未改。原筛选放到Trade History，只影响流水和Excel导出；Open Positions、账户图和合约图始终显示完整的当前账户。
+- positions/accounts/simulation.json
+- positions/accounts/live.json
 
-2026-11-27筛选调整：移除Filters开关。有已保存交易时直接显示All / PMX / SMX / HDY、合约多选（留空表示全部）和All dates / Custom dates。切换船型会清除不适用的合约选择；空账户或该船型没有成交时不显示空下拉框，并说明原因。Position Management不提供Capesize新增交易，其他研究模块及已有历史记录保留。筛选不改成本、全账户盈亏及风险，不产生GitHub写入。
+Only Simulation falls back to the original positions/account.json. Existing records and settings are preserved, and the first Simulation edit creates the isolated file. Live starts empty. Merely viewing or switching accounts writes nothing. Old browser drafts are copied only into Simulation.
 
-本轮小幅调整：Trade Entry初始一行，点击Add row每次增加一个空行；支持继续批量粘贴，空行不会计为成交。录入表各列完整显示，窄屏自动换行，不再使用左右滚动。合约按未到期优先、月度优先、最新报价及近期交割排序，历史合约保留搜索。
+Save Trades submits new fills; Save Changes under Trade History submits original-ID edits and confirmed deletions. Successful saves clear only that section's submitted draft and update all positions, costs, P&L charts, risk and export. Failures retain drafts; no automatic upload or timed retry is enabled. Concurrent edits retain the existing three-way merge and idempotent receipts.
 
-指定12笔成交的原始来源、Excel备份和核对结果现已直接放入本地私有项目 `migrations/position_b_20261125/`，不是仅在部署压缩包里；公开前台包不包含这些交易。按用户本轮选择，先完成本地修改，不执行线上写入。
+Contract P&L defaults to Current Position; All History remains available. Full close ends a cycle, reopening starts another, and reversals allocate fill fees between closing and opening quantities. Account charts always retain the complete account ledger. Daily Realized and Daily Unrealized are calculated separately and included in historical export. Trading Realized is ledger P&L net of fees, not clearing cash/variation margin. Quantity is actual days for USD/day or actual tonnes for USD/tonne, multiplier 1; unverified lots or units are rejected.
 
-前台保持单页：Account Overview → Open Positions → Trade Entry → Account P&L → Contract P&L → Trade History。默认整个账户。日期、合约和船型筛选用于流水及导出，风险仍按整个账户判断。
+## Private automatic jobs
 
-Trade Entry支持连续录入、Excel多行粘贴、搜索Fixed合约；日期默认当天，Quantity首次5 days，随后记忆有效输入。USD/day按days计量时盈亏乘数为1，不再乘月份天数；未核验其他数量单位或乘数的合约不冒算盈亏。
+Local workflow definitions are ready:
 
-新增与历史各保留一个保存按钮。每个完整批次经过逐笔风险检查后写入私有GitHub；成功确认后才更新正式持仓。历史修改和经确认的删除使用原交易ID一次性提交。未完成或校验失败的批次不写入，也不计入正式盈亏；普通查看、输入、筛选和等待均不产生GitHub写入。
+- collect.yml: 0 22 * * * UTC = 06:00 Beijing.
+- audit.yml: 0 0 * * * UTC = 08:00 Beijing.
 
-待保存记录保存在当前浏览器localStorage；不依赖关闭网页事件。保存确认后清理对应草稿。浏览器禁用存储、清理网站数据或无痕窗口结束会失去本地草稿，GitHub正式台账不受影响。同一浏览器同时打开多个标签时使用本地草稿租约避免互相覆盖。并发独立成交可合并，同一笔成交的冲突保留待处理内容，不静默覆盖；可用Undo撤回冲突行，再根据最新流水修改。
+The audit checks separate actual Spot/BFA dates and previously observed active monthly families. Only delayed vessel feeds are retried because the existing Baltic endpoint supplies a combined vessel feed. It checks dates again after the retry; failed or delayed assessments remain explicitly flagged. A successful HTTP/job run does not establish freshness. Calendars are verified for 2026 and 2027; unknown years report Unknown calendar.
 
-## 前台部署
+Calendar sources: [Baltic non-publication dates](https://www.balticexchange.com/en/data-services/market-information0/holidays---non-publications.html). Spot and BFA have different Christmas closures. GitHub scheduled execution can be delayed; these are configured start times, not a guarantee of execution at the exact minute.
 
-将FFA-upload-ready.zip解压到公开前台仓库根目录，保留完整ffa目录和requirements.txt。仅前台代码，不包含个人成交、Excel备份、迁移源数据或令牌。
+## Upload packages — not uploaded by this task
 
-Streamlit Secrets配置：
+1. FFA-upload-ready.zip → public mymvigor/baltic-ffa-demo repository root.
+2. FFA-private-update.zip → PRIVATE mymvigor/baltic-ffa-dashboard repository root. Includes collection/audit workers, forecast worker/runtime and the private migration workflow/source backup. Never extract this package into the public frontend repository.
 
-```toml
-positions_repo = "mymvigor/baltic-ffa-dashboard"
-positions_branch = "ffa-positions"
-positions_writer_token = "<私有仓库 Contents read/write 令牌>"
-# 读取默认沿用github_reader_token，也可另设positions_reader_token。
-```
+The private repository needs Actions enabled with Contents read/write, the existing BALTIC_API_KEY or per-vessel BALTIC_KEY_* and BALTIC_FEED_* secrets, plus the existing BALTIC_ROLL_MAP where required. The public app needs its existing read token and private repository settings. Position saves additionally require server-side positions_writer_token (private repository Contents read/write); positions_reader_token may be set separately. Keep both tokens in Streamlit Secrets, never in committed files. Existing forecast-writer settings remain unchanged.
 
-服务端没有写令牌时，页面保留浏览器草稿并说明未配置权限，不伪报保存成功。演示行情不会读取或写入真实台账。保持应用访问权限私有。
+## Validation
 
-## 附件历史迁移：仅限私有仓库
+The frontend regression suite, backend regression suite and additional focused checks cover formulas, rolling boundaries, account isolation, cycles, fee splits, history edits, separate manual saves, lost-response recovery, risk restrictions, preferences and archive gaps. A real stored-data check uses available 2021–2026 history through 13 Nov 2026, including PMX/SMX JAN27, PMX JAN27/FEB27, DEC26/DEC25 overlays and an independent 60-quote statistical-band calculation. Client component checks cover isolated drafts, batch validation, manual retry and confirmed deletion.
 
-FFA-private-position-migration.zip只解压到 **mymvigor/baltic-ffa-dashboard** 的默认代码分支，绝不可上传公开前台仓库。该包包含原始Excel备份、已核对的源记录、独立核算报告、一次性迁移脚本和私有Actions工作流。
-
-上传该私有更新后，Migrate private position history工作流自动执行，不需要在前台再次导入。它使用该私有仓库的GITHUB_TOKEN，并要求Actions允许Contents读写。若Actions禁止自动运行，可在同一工作流使用Run workflow重试；稳定源行ID与迁移标记保证幂等。此任务不采集行情、不修改行情和预测存档。
-
-迁移只导入指定交易员的原始成交字段，保留源行顺序；相同成交的不同源行仍是不同成交。既有交易保留。迁移属于历史事实记录，不因当前风险阈值删减。正式盈亏只用现有BFA动态计算，不导入Excel自动计算的盈亏。完成后工作流重新读取私有台账，核对全部迁移ID与标记后才报告成功。
-
-当前本地未配置私有仓库写凭据，连接器也未获该仓库读取权限，故**尚未实际写入正式GitHub台账**。迁移包中的核对报告明确区分附件报价核对和较旧本地行情估值；不把附件报价静默覆盖进原行情源。实际线上报价的最终核对须在私有工作流运行时完成。
-
-## 检查范围
-
-针对性检查覆盖既有移动加权成本、部分平仓、反向、整批保存、无效批次不写、网络失败、响应丢失幂等、重新读取持久化、历史修改删除、并发冲突、逐笔风险和一次性迁移。客户端逻辑检查确认新增与历史草稿相互独立，旧草稿不丢失，只有点击对应Save Trades或Save Changes才提交，失败后等待不会自动重试。联动病例验证两笔历史修改及一笔删除仅提交一次，保留原ID，最早估值日、当前成本、所有盈亏图及Excel一起更新，历史成本修正引起的风险报警也即时生效。
-
-原生Edge端到端测试在本机启动通信阶段超时，未冒充已完成完整浏览器验收；已完成组件逻辑与Streamlit服务端针对性检查。Forecast、Spot、Forward及Correlation源代码未因本轮持仓调整改变。
+These establish tested implementation behaviour and arithmetic on the checked cases. They do not prove prediction profitability or complete a native-browser/remote-GitHub end-to-end validation. Online actions, private writes, actual 06:00/08:00 execution and final online migration reconciliation still require deployment and access.

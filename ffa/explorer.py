@@ -69,154 +69,109 @@ def _aggregate(data, frequency, bounds):
 
 
 def explorer(load, bounds, first, last, key):
-    axis = choice("Time Axis", ["Actual Date", "Calendar Overlay"], key + "_axis", control="segmented_control")
-    mode = choice("Compare Mode", ["Absolute", "Normalized", "Difference", "Ratio", "Basis", "Basis %"], key + "_mode",
-                  control="segmented_control")
-    overlay = axis == "Calendar Overlay"
-    frequencies = list(FREQUENCIES)
-    frequency = choice("Frequency", frequencies, key + "_freq", control="segmented_control")
-    chart_mode='Price'
-    with st.popover("Advanced Settings"):
-        wide = toggle("Include other benchmarks", key + "_wide")
-        kinds = multi("Series types", ["Spot", "Spot monthly mean", "Fixed", "Rolling"], key + "_kinds",
-                      ["Spot", "Spot monthly mean", "Fixed", "Rolling"], 4)
-
-    # Load the inventory independently of display range, so old contracts stay selectable.
+    from .statistical import difference,intervals
+    axis=choice('Time Axis',['Actual Date','Calendar Overlay'],key+'_axis',control='segmented_control')
+    mode=choice('Compare Mode',['Absolute','Normalized','Difference','Ratio','Basis','Basis %'],key+'_mode',control='segmented_control')
+    frequency=choice('Frequency',list(FREQUENCIES),key+'_freq',control='segmented_control')
+    overlay=axis=='Calendar Overlay'
     bounds=pd.Timestamp(first),pd.Timestamp(last)
-    view = load(*(item.date() for item in bounds), wide=wide)
-    series = options(view.fixed, view.rolling) if wide else view.local
-    active_kinds=([k for k in kinds if k in ('Fixed','Rolling')] or ['Fixed','Rolling']) if mode in ('Basis','Basis %') else kinds
-    candidates,labels=inventory(series,bounds,active_kinds)
-    if mode in ('Basis','Basis %'):
-        candidates={leg:item for leg,item in candidates.items() if leg[2]=='BFA'}
-        labels={leg:labels[leg] for leg in candidates}
-    if not candidates:
-        st.info("No eligible series in this window.");return
-    selected=select_series(candidates,labels,key+"_series",last)
-    if not selected:
-        st.caption("Add a series to the chart.")
-        return
-    if mode=='Absolute' and frequency=='Daily' and all(leg[-1]!='monthly' for leg in selected):
-        chart_mode=choice('Chart',['Price','Daily Change'],key+'_chart','Price',control='segmented_control')
-    units = {leg[3:5] for leg in selected}
-    if len(units) != 1 and mode!='Basis %':
-        st.info("Choose series with the same quote unit.")
-        return
-    if mode in ("Normalized","Difference","Ratio") and len(selected) < 2:
-        st.info("Add at least two series for comparison.")
-        return
-    base = choice("Base series", selected, key + "_base", selected[0], format_func=labels.get) if mode in ("Difference", "Ratio") else selected[0]
-    sources = []
-    basis_reference,basis_year_offset=pd.Timestamp(last).year,0
-    if overlay and mode in ('Basis','Basis %'):
-        contracts=[leg for leg in selected if leg[6]=='Fixed']
-        seasons={(leg[5],candidates[leg][1].delivery_start.iloc[0].month,candidates[leg][1].delivery_end.iloc[0].month) for leg in contracts}
-        if len(seasons)>1:
-            st.info('Seasonal basis comparisons need matching delivery seasons and tenors. Use Actual Date for different maturities.');return
-        basis_reference,basis_year_offset=reference_year(contracts,candidates,pd.Timestamp(last))
-    sessions = view.fixed.groupby(["vessel", "product"]).quote_day.unique()
+    view=load(*(d.date() for d in bounds),wide=True)
+    series=options(view.fixed,view.rolling)
+    candidates,labels=inventory(series,bounds)
+    if not candidates:st.info('No stored prices in this interval.');return
+    preferred=[k for k in view.local if k in candidates and k[2]=='Spot'][:1]
+    near=next((k for k in view.local if k in candidates and k[6]=='Rolling' and k[7]=='+1MON'),None)
+    if near:preferred.append(near)
+    selected=select_series(candidates,labels,key+'_series',last,preferred)
+    if not selected:st.caption('Select prices to compare.');return
+    if len({k[3:5] for k in selected})>1:
+        st.info('These prices have incompatible quote units. Choose a common currency and unit.');return
+    base=choice('Base series',selected,key+'_base',selected[0],format_func=labels.get) if len(selected)>2 else selected[0]
+    with st.popover('Statistical bands'):
+        method=choice('Interval',['Standard deviation','Quantiles'],key+'_bands',control='segmented_control')
+        st.caption('60 valid observations within each delivery segment. Standard deviation: mean ± 2σ; Quantiles: trailing 5% / 95%. Descriptive ranges, not price limits.')
+    sessions=view.fixed.groupby(['vessel','product']).quote_day.unique()
+    sources=[];legs=[];native_sources={}
+    def align(data,leg):
+        if not overlay:return [(labels[leg],data)]
+        if leg[2]=='BFA' and leg[6]=='Fixed':
+            start=candidates[leg][1].delivery_start.iloc[0]
+            anchor=start.year-int(start.month==1)
+            part=data.copy();part.index=calendar_index(part.index,anchor)
+            return [(labels[leg],part)]
+        if len(leg)==10:
+            part=data.copy();part.index=calendar_index(part.index,int(leg[-1]));return [(labels[leg],part)]
+        result=[]
+        for year,part in list(data.groupby(data.index.year))[-5:]:
+            part=part.copy();part.index=calendar_index(part.index,year);result.append((f'{labels[leg]} · {year}',part))
+        return result
     for leg in selected:
-        data=source_frame(leg,candidates,sorted(sessions.loc[leg[:2]]),bounds)
-        original=candidates[leg][1]
-        if mode in ('Basis','Basis %'):
-            spot_leg=next((k for k in series if k[:2]==leg[:2] and k[2]=='Spot' and k[3:5]==leg[3:5]),None)
-            if spot_leg is None:
-                st.info(f"No matching Spot for {labels[leg]}.");return
-            spot=timeline(series[spot_leg][1],data.index)
-            data=basis_frame(data,spot,mode=='Basis %')
-        if overlay and mode!="Absolute":
-            if leg[2]=="BFA" and leg[6]=="Fixed":anchor=original.delivery_start.iloc[0].year
-            elif len(leg)==10:anchor=int(leg[-1])+(basis_year_offset if mode in ('Basis','Basis %') else 0)
-            else:
-                st.info("For overlay calculations, select year-specific Spot or Rolling entries (e.g. Spot2025), or fixed contracts.")
-                return
-            original_dates=data.index
-            data.index=calendar_index(original_dates,anchor)
-        sources.append(data)
-    if overlay and mode in ('Basis','Basis %'):
-        observed=[s.dropna(subset=['price']) for s in sources]
-        if any(s.empty for s in observed):
-            st.info('No valid basis observations for one or more selected series.');return
-        common_start=max(s.index.min() for s in observed)
-        cutoff=calendar_index([pd.Timestamp(last)],basis_reference)[0]
-        common_end=min(cutoff,*[s.index.max() for s in observed])
-        if common_start>common_end:
-            st.info('No common seasonal basis interval for these selections.');return
-        sources=[s.loc[common_start:common_end] for s in sources]
-    if mode in ('Basis','Basis %'):
-        from .basis import basis_summary
-        for leg,source in zip(selected,sources):
-            context=source.copy()
-            if overlay:context.index=pd.DatetimeIndex(context.observed_day)
-            basis_summary(view.fixed,view.rolling,leg,candidates[leg][1],context,mode=='Basis %')
-    results, origin = compare_prices(sources, mode, selected.index(base)) if mode in ("Normalized","Difference","Ratio") else (list(enumerate(sources)), None)
-    y = {"Normalized": "Index · base 100", "Ratio": "Ratio", "Basis %":"Basis % of Spot"}.get(mode, unit_label(*selected[0][3:5]))
-    fig = chart(y, height=390)
-    trace_index = 0
-    for index, raw in results:
-        leg = selected[index]
-        name = labels[leg]
-        if mode in ('Basis','Basis %'):name=f'{mode} · {name}'
-        if mode in ("Difference", "Ratio"):
-            name = f"{name} {'−' if mode == 'Difference' else '÷'} {labels[base]}"
-        fixed_overlay=overlay and leg[2]=="BFA" and leg[6]=="Fixed"
-        mapped_comparison=overlay and mode!="Absolute"
-        parts=[(None,raw)] if not overlay or fixed_overlay or mapped_comparison else list(raw.groupby(raw.index.year))
-        if overlay and len(parts)>5:parts=parts[-5:]
-        for year, part in parts:
-            rolls = part.loc[part.roll_from.notna() & part.price.notna()].copy()
-            aggregate_bounds=(part.index.min(),part.index.max()) if mapped_comparison else bounds
-            data = _aggregate(part, frequency, aggregate_bounds)
-            if data.empty:
-                continue
-            data["Observed"]=part.Observed.reindex(data.index).fillna("") if "Observed" in part else data.index.strftime("%d %b %Y")
-            label = f"{name} · {year}" if overlay and year is not None and len(leg)!=10 else name
-            if mapped_comparison:
-                pass
-            elif fixed_overlay:
-                delivery_year=candidates[leg][1].delivery_start.iloc[0].year
-                shift=pd.DateOffset(years=2000-delivery_year)
-                original_dates=pd.DatetimeIndex(data.index)
-                mapped=original_dates+shift
-                leap=(original_dates.month==2)&(original_dates.day==29)&~mapped.is_leap_year
-                data.index=mapped+pd.to_timedelta(leap.astype(int)*12,unit="h")
-                rolls.index=pd.DatetimeIndex(rolls.index)+shift
-            elif overlay:
-                data=seasonal(data).set_index("season_day")
-                rolls=seasonal(rolls).set_index("season_day")
-            # Mark rolls using the actual daily comparison value even in an aggregated view.
-            fields=["Observed"]
-            hover="%{customdata[0]}<br><b>%{y:,.3~f}</b>"
-            if "Reference observed" in part:
-                data["Reference observed"]=part["Reference observed"].reindex(data.index).fillna("")
-                fields.append("Reference observed")
-                hover="Series: %{customdata[0]}<br>Base: %{customdata[1]}<br><b>%{y:,.3~f}</b>"
-            draw_segments(fig, data, "price", label, trace_index, hover,
-                          fields, level=frequency == "Daily" and not overlay) if chart_mode=='Price' else bars(fig,changes(data),label)
-            if overlay or frequency != "Daily":
-                mark_rolls(fig, rolls, name=label, index=trace_index, seasonal_axis=overlay)
-            trace_index += 1
-    if not fig.data:
-        st.info("There are no valid aligned observations for these selections.")
-        return
-    if overlay:
-        observed_x=[pd.Timestamp(x) for trace in fig.data for x in trace.x if x is not None]
-        lo,hi=min(observed_x),max(observed_x)
-        calendar_axis(fig,(lo,hi))
-        fig.update_xaxes(title='Calendar overlay · Y+0 is the delivery year (Spot: quote year)')
-        limits=window(lo,hi,key+'_overlay')
-    else:
-        actual_x=[pd.Timestamp(x) for trace in fig.data for x in trace.x if x is not None]
-        date_axis(fig,(min(actual_x),max(actual_x)))
-        limits=window(min(actual_x),max(actual_x),key+'_actual')
+        native=source_frame(leg,candidates,sorted(sessions.loc[leg[:2]]),bounds)
+        native_sources[leg]=native
+        for label,data in align(native,leg):sources.append((label,data));legs.append(leg)
+    if not sources:return
+    xs=[x for _,d in sources for x in d.index]
+    limits=window(min(xs),max(xs),key+('_overlay' if overlay else '_actual'))
     if limits[0]>limits[1]:st.info('Choose a start date before the end date.');return
-    fig.update_xaxes(range=list(limits))
-    if chart_mode=='Daily Change':fig.add_hline(y=0,line_width=1,line_color='#abb9c4')
-
-    if mode in ('Basis','Basis %'):
-        fig.add_hline(y=0,line_dash='dot')
-        st.caption("Basis = BFA − Spot; Basis % = 100 × (BFA − Spot) / Spot. Positive = forward premium, negative = discount. A discount is not evidence of undervaluation; daily Spot basis need not converge to zero.")
-    display(fig, key + "_main")
-    if origin is not None:
-        st.caption(f"Common base date {origin:%d %b %Y}. Only dates observed for every selected series are shown.")
-    st.caption("Period means use available assessments within each delivery segment. Diamonds mark original roll dates.")
+    def render(items,title,unit,statistics=False,suffix=''):
+        st.markdown('**'+title+'**');fig=chart(unit,height=380)
+        for i,(label,data) in enumerate(items):
+            if data.empty:continue
+            computed=intervals(data,method=method) if statistics else data
+            aggregate=_aggregate(computed,frequency,(computed.index.min(),computed.index.max()))
+            if aggregate.empty:continue
+            if 'Observed' not in aggregate:
+                aggregate['Observed']='Period mean; original assessment dates retained in source' if frequency!='Daily' else aggregate.index.strftime('%d %b %Y')
+            fields=['Observed'];hover='%{customdata[0]}<br>%{y:,.2f}'
+            if 'Reference observed' in aggregate:
+                fields.append('Reference observed');hover='Series A: %{customdata[0]}<br>Series B: %{customdata[1]}<br>%{y:,.2f}'
+            draw_segments(fig,aggregate,'price',label,i,hover,fields,level=not overlay and frequency=='Daily')
+            if overlay or frequency!='Daily':mark_rolls(fig,data,name=label,index=i,seasonal_axis=overlay)
+            if statistics:
+                for col,name,dash in [('mean','Rolling mean','dash'),('upper','Upper band','dot'),('lower','Lower band','dot')]:
+                    # Statistics use daily valid quotes before any display aggregation.
+                    stat=_aggregate(computed.rename(columns={'price':'raw',col:'price'}),frequency,(computed.index.min(),computed.index.max())) if frequency!='Daily' else computed.rename(columns={'price':'raw',col:'price'})
+                    draw_segments(fig,stat,'price',f'{label} · {name}',i,'%{x|%d %b}<br>%{y:,.2f}',dash=dash)
+                valid=computed.dropna(subset=['price'])
+                if len(valid):
+                    row=valid.iloc[-1];n=int(row.samples) if pd.notna(row.samples) else 0
+                    deviation=f'{row.price-row["mean"]:+,.2f}' if pd.notna(row['mean']) else 'Unavailable'
+                    within=('Inside' if row.lower<=row.price<=row.upper else 'Outside') if pd.notna(row.lower) else 'Need 60 valid observations'
+                    st.caption(f'{label} · Latest {row.price:+,.2f} · Deviation {deviation} · {within} · N {n}')
+        if not fig.data:st.info('No same-date valid observations. Missing quotes are not filled.');return
+        if statistics:fig.add_hline(y=0,line_color='#aab8c4',line_width=1)
+        (calendar_axis if overlay else date_axis)(fig,limits)
+        fig.update_xaxes(range=list(limits))
+        display(fig,key+'_'+suffix)
+    data=[d for _,d in sources];base_index=next((i for i,k in enumerate(legs) if k==base),0)
+    actual_mode=mode if mode in ('Normalized','Ratio') else 'Absolute'
+    if actual_mode in ('Normalized','Ratio') and len(data)<2:st.info('Select at least two prices.');return
+    if actual_mode in ('Normalized','Ratio'):
+        derived,_=compare_prices(data,actual_mode,base_index)
+        main=[(sources[i][0]+(' ÷ '+sources[base_index][0] if actual_mode=='Ratio' else ''),d) for i,d in derived]
+    else:main=sources
+    render(main,'Price Comparison'+(' · '+actual_mode if actual_mode!='Absolute' else ''),'Index · base 100' if actual_mode=='Normalized' else 'Ratio' if actual_mode=='Ratio' else unit_label(*selected[0][3:5]),suffix='main')
+    ambiguous=overlay and any(len(k)==8 and (k[2]=='Spot' or k[6]=='Rolling') for k in selected)
+    if len(sources)>=2 and not ambiguous:
+        pairs=[(0,1)] if len(sources)==2 else [(i,base_index) for i in range(len(sources)) if i!=base_index]
+        spread=[(sources[a][0]+' − '+sources[b][0],difference(sources[a][1],sources[b][1])) for a,b in pairs]
+        render(spread,'Seasonal Difference' if overlay else 'Difference',unit_label(*selected[0][3:5]),True,'difference')
+        if overlay:st.caption('Different years aligned by calendar position; Seasonal Difference is not a same-day executable spread.')
+    elif ambiguous:st.caption('Select year-specific Spot or Rolling entries for a Seasonal Difference; unqualified multi-year prices remain visible above.')
+    if overlay:st.caption('Calendar reference: delivery year; January-start contracts use the preceding year. Spot / Rolling year entries use their quote year. Hover retains original dates.')
+    basis=[];basis_pct=[]
+    for leg in selected:
+        if leg[2]!='BFA':continue
+        spot_leg=next((k for k in series if k[:2]==leg[:2] and k[2]=='Spot' and k[3:5]==leg[3:5]),None)
+        if spot_leg is None:
+            st.caption(f'{labels[leg]}: matching Spot index unavailable. No cross-index basis is calculated.');continue
+        native=native_sources[leg]
+        spot=timeline(series[spot_leg][1],native.index)
+        from .basis import basis_summary
+        basis_summary(view.fixed,view.rolling,leg,candidates[leg][1],basis_frame(native,spot),False)
+        for percent,output in [(False,basis),(True,basis_pct)]:
+            output.extend(align(basis_frame(native,spot,percent),leg))
+    if basis:
+        render(basis,'Basis · BFA − Matching Spot',unit_label(*selected[0][3:5]),True,'basis')
+        render(basis_pct,'Basis %','% of Matching Spot',True,'basis_pct')
+        st.caption('Positive basis = forward premium; negative = discount. Neither establishes mispricing or convergence to daily Spot. Forecast settlement − BFA is a separate Valuation Gap.')

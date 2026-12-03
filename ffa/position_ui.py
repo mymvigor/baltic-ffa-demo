@@ -14,6 +14,7 @@ from .position_grid import grid
 from .position_pnl import contract_histories,account_pnl,contract_pnl
 from .store import connect
 from .quote_views import UP,DOWN,FLAT,signed_style
+from .preferences import choice,multi,calendar,persist_preferences
 
 
 def rerender():
@@ -52,7 +53,7 @@ def display_filters(trades,start,end,key):
     if not trades:
         st.caption('No saved transactions in this account. Filters will appear after trades are saved or migrated.')
         return [],[],start,end,False
-    vessel=st.segmented_control('Vessel',['All',*POSITION_VESSELS],default='All',key=key+'_display_vessel') or 'All'
+    vessel=choice('Vessel',['All',*POSITION_VESSELS],key+'_display_vessel','All',control='segmented_control')
     ships=[] if vessel=='All' else [vessel]
     available=[t for t in trades if t['vessel'] in POSITION_VESSELS and (not ships or t['vessel'] in ships)]
     if not available:
@@ -65,16 +66,16 @@ def display_filters(trades,start,end,key):
     valid=[identity for identity in previous if identity in labels]
     if previous!=valid:st.session_state[contract_key]=valid
     a,b=st.columns([3,1])
-    contracts=a.multiselect('Contracts',ids,key=contract_key,format_func=labels.get,placeholder='All contracts')
-    period=b.selectbox('Period',['All dates','Custom dates'],key=key+'_display_period')
+    contracts=multi('Contracts',ids,contract_key,[],len(ids),container=a,format_func=labels.get)
+    period=choice('Period',['All dates','Custom dates'],key+'_display_period',container=b)
     if period=='Custom dates':
         date_key=key+'_display_dates'
         remembered=st.session_state.get(date_key)
         if remembered and any(not start<=d<=end for d in remembered):
             st.session_state[date_key]=tuple(min(end,max(start,d)) for d in remembered)
-        dates=st.date_input('Display / export dates',value=(start,end),min_value=start,max_value=end,key=date_key)
-        if len(dates)==2:start,end=dates
-        elif len(dates)==1:start=end=dates[0]
+        left,right=st.columns(2)
+        start=calendar('From',date_key+'_from',start,start,end,container=left)
+        end=calendar('To',date_key+'_to',end,start,end,container=right)
     return ships,contracts,start,end,vessel!='All' or bool(contracts) or period!='All dates'
 
 
@@ -84,7 +85,10 @@ def position_management(loader,latest,refresh,data_version=None,synthetic=False)
     if synthetic:
         repo=reader=writer=None
         st.caption('Synthetic quotes. Private account records are not loaded or written.')
-    account=hashlib.sha256(f'{repo or "demo"}:{branch}'.encode()).hexdigest()[:20]
+    account_kind=choice('Account',['Simulation','Live Trading'],'positions_account','Simulation',control='segmented_control')
+    account_id='simulation' if account_kind=='Simulation' else 'live'
+    st.caption(f'Current account: {account_kind} · Transactions and risk are isolated.')
+    account=hashlib.sha256(f'{repo or "demo"}:{branch}:{account_id}'.encode()).hexdigest()[:20]
     key='_positions_'+account
     credential=hashlib.sha256((reader or '').encode()).hexdigest()[:12]
     refresh_version=refresh('positions');latest=latest() if callable(latest) else latest
@@ -93,7 +97,7 @@ def position_management(loader,latest,refresh,data_version=None,synthetic=False)
     if state is None or state.get('credential')!=credential:
         try:
             if repo and reader:
-                with connect(repo,reader) as storage:book,sha=load(storage,branch)
+                with connect(repo,reader) as storage:book,sha=load(storage,branch,account=account_id)
             else:book,sha=empty_book(),None
         except Exception:
             st.error('The private account could not be read. Pending browser entries remain unchanged. Use Refresh to retry.');return
@@ -102,7 +106,7 @@ def position_management(loader,latest,refresh,data_version=None,synthetic=False)
     if state['refresh']!=refresh_version:
         try:
             if repo and reader:
-                with connect(repo,reader) as storage:state['book'],state['sha']=load(storage,branch)
+                with connect(repo,reader) as storage:state['book'],state['sha']=load(storage,branch,account=account_id)
                 state['last_sync']=datetime.now(timezone.utc).strftime('%d %b %H:%M UTC') if state['sha'] else None
         except Exception:st.warning('Account reload failed. Previously loaded records and browser entries are retained.')
         state['refresh']=refresh_version
@@ -124,10 +128,11 @@ def position_management(loader,latest,refresh,data_version=None,synthetic=False)
     st.subheader('Account Overview')
     values=history.iloc[-1] if len(history) else {c:0.0 for c in ('Total P&L','Daily P&L','Realized P&L','Unrealized P&L')}
     for col,label in zip(st.columns(4),('Total P&L','Daily P&L','Realized P&L','Unrealized P&L')):
-        value=values[label];color=UP if pd.notna(value) and value>0 else DOWN if pd.notna(value) and value<0 else FLAT
+        value=values[label];title='Trading Realized P&L' if label=='Realized P&L' else label;color=UP if pd.notna(value) and value>0 else DOWN if pd.notna(value) and value<0 else FLAT
         text=f'${value:+,.2f}' if pd.notna(value) else 'Unavailable'
-        col.markdown(f'**{label}**<div style="font-size:1.65rem;color:{color}">{text}</div>',unsafe_allow_html=True)
+        col.markdown(f'**{title}**<div style="font-size:1.65rem;color:{color}">{text}</div>',unsafe_allow_html=True)
     st.caption(f'Valuation date {asof:%d %b %Y} · Risk {status} · Account loss limit ${book["settings"]["loss_limit"]:,.0f}')
+    st.caption('Trading realized is ledger P&L net of fees, including verified final settlement. It is not clearing cash or variation margin.')
     stale=positions[positions['Net Position'].abs().gt(1e-9)&positions['Quote Date'].lt(asof)] if len(positions) else positions
     if len(stale):st.warning(f'{len(stale)} open contract(s) use prior quotes. Values are indicative at those marks; actual quote dates are shown below.')
     if status=='Red':st.error('Loss limit reached. Only reductions and closes are allowed; reversals are blocked.')
@@ -141,12 +146,12 @@ def position_management(loader,latest,refresh,data_version=None,synthetic=False)
         opened['Long/Short']=opened['Net Position'].map(lambda v:'Long' if v>0 else 'Short')
         opened['Quantity']=opened['Net Position'].abs()
         opened=opened.rename(columns={'BFA':'Latest BFA'})
-        columns=['Contract','Long/Short','Quantity','Average Cost','Latest BFA','Daily P&L','Unrealized P&L','Quote Date','Status']
+        columns=['Contract','Long/Short','Quantity','Quantity Unit','Average Cost','Latest BFA','Daily P&L','Unrealized P&L','Quote Date','Status']
         st.dataframe(styled(opened[columns]),hide_index=True,width='stretch')
     else:st.caption('No open positions.')
     st.subheader('Trade Entry')
     last_quantity=book['trades'][-1]['days'] if book['trades'] else 5
-    common={'account':account,'session':state.setdefault('session',uuid.uuid4().hex),'today':str(today),'trades':book['trades'],'catalog':list(catalog.values()),'writable':bool(repo and reader and writer and not synthetic),
+    common={'account':account,'legacy_account':hashlib.sha256(f'{repo or "demo"}:{branch}'.encode()).hexdigest()[:20] if account_id=='simulation' else None,'session':state.setdefault('session',uuid.uuid4().hex),'today':str(today),'trades':book['trades'],'catalog':list(catalog.values()),'writable':bool(repo and reader and writer and not synthetic),
             'last_quantity':last_quantity,'last_sync':state.get('last_sync'),
             'settings_change':{'base':book['settings']['loss_limit'],'value':float(limit)} if limit!=book['settings']['loss_limit'] else None}
     entry_catalog=[c for c in catalog.values() if c['vessel'] in POSITION_VESSELS]
@@ -162,8 +167,8 @@ def position_management(loader,latest,refresh,data_version=None,synthetic=False)
     visible=[t['id'] for t in reversed(selected) if pd.Timestamp(start)<=pd.Timestamp(t['date'])<=pd.Timestamp(end)]
     if not filters:visible=visible[:50]
     history_grid=grid(data={**common,'ack':acks.get('history'),'failure':failures.get('history'),'mode':'history','visible':visible},key=key+'_history',default={'batch':None},on_batch_change=lambda:None)
-    download=lambda trades=deepcopy(book['trades']),quotes=fixed,a=start,b=end,v=tuple(ships),c=tuple(contracts):report(trades,quotes,a,b,v,c)
-    st.download_button('Export Excel',download,file_name=f'FFA_Report_{end}.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key=key+'_download',on_click='ignore')
+    download=lambda trades=deepcopy(book['trades']),quotes=fixed,a=start,b=end,v=tuple(ships),c=tuple(contracts):report(trades,quotes,a,b,v,c,account=account_kind)
+    st.download_button('Export Excel',download,file_name=f'FFA_{account_id}_Report_{end}.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key=key+'_download',on_click='ignore')
     handled=state.setdefault('section_handled',{});updated=False
     for scope,result in (('entry',entry),('history',history_grid)):
         request=result.batch
@@ -175,7 +180,7 @@ def position_management(loader,latest,refresh,data_version=None,synthetic=False)
             handled[scope]=event
             if common['writable']:
                 try:
-                    with connect(repo,writer) as storage:saved,sha,batch_id=sync_batch(storage,request['payload'],catalog,fixed,max(asof,pd.Timestamp(today)),branch,scope=scope)
+                    with connect(repo,writer) as storage:saved,sha,batch_id=sync_batch(storage,request['payload'],catalog,fixed,max(asof,pd.Timestamp(today)),branch,scope=scope,account=account_id)
                     state.update(book=saved,sha=sha,last_sync=datetime.now(timezone.utc).strftime('%d %b %H:%M:%S UTC'))
                     acks[scope]={'version':request['version'],'batch_id':batch_id}
                     failures.pop(scope,None)
@@ -184,7 +189,8 @@ def position_management(loader,latest,refresh,data_version=None,synthetic=False)
                     failures[scope]={'version':request['version'],'attempt':request.get('attempt'),'message':message}
                     if isinstance(exc,Conflict):
                         try:
-                            with connect(repo,reader) as storage:state['book'],state['sha']=load(storage,branch)
+                            with connect(repo,reader) as storage:state['book'],state['sha']=load(storage,branch,account=account_id)
                         except Exception:pass
                 updated=True
+    persist_preferences('positions')
     if updated:rerender()

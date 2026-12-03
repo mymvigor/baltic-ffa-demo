@@ -9,6 +9,10 @@ from .positions import empty_book, ordered
 PATH='positions/account.json'
 DEFAULT_BRANCH='ffa-positions'
 
+def account_path(account):
+    if account not in ('simulation','live'):raise ValueError('Unknown account.')
+    return f'positions/accounts/{account}.json'
+
 
 class Conflict(RuntimeError):
     pass
@@ -19,10 +23,14 @@ def check_branch(branch):
         raise ValueError('Use a separate positions branch, not the code or market-data branch.')
 
 
-def load(store, branch=DEFAULT_BRANCH, ref=None):
+def load(store, branch=DEFAULT_BRANCH, ref=None, account=None):
     check_branch(branch)
-    response=store.request('GET',f'/contents/{PATH}',params={'ref':ref or branch},headers={'Accept':'application/vnd.github.object+json'})
-    if response.status_code==404:return empty_book(),None
+    path=account_path(account) if account else PATH
+    response=store.request('GET',f'/contents/{path}',params={'ref':ref or branch},headers={'Accept':'application/vnd.github.object+json'})
+    if response.status_code==404:
+        if account=='simulation':
+            value,_=load(store,branch,ref);return value,None
+        return empty_book(),None
     if response.status_code!=200:raise RuntimeError('Could not read the private position ledger.')
     entry=response.json()
     if entry.get('encoding')!='base64':
@@ -70,11 +78,11 @@ def ensure_branch(store, branch):
     if result.status_code not in (201,422):raise RuntimeError('Could not create the position storage branch.')
 
 
-def save(store, base, local, branch=DEFAULT_BRANCH, validate=None, batch_id=None):
+def save(store, base, local, branch=DEFAULT_BRANCH, validate=None, batch_id=None, account=None):
     """One checked batch per commit. A lost response can be retried safely."""
     ordered(local['trades']);ensure_branch(store,branch)
     for _ in range(3):
-        remote,sha=load(store,branch)
+        remote,sha=load(store,branch,account=account)
         if batch_id and batch_id in remote.get('batches',{}):return remote,sha
         value=merge(base,local,remote)
         if validate is not None:validate(remote,value)
@@ -84,16 +92,16 @@ def save(store, base, local, branch=DEFAULT_BRANCH, validate=None, batch_id=None
         if len(content)>15*1024*1024:raise ValueError('Position ledger exceeds the supported size.')
         body={'message':'Save FFA account transactions and settings','branch':branch,'content':base64.b64encode(content).decode()}
         if sha:body['sha']=sha
-        response=store.request('PUT',f'/contents/{PATH}',json=body)
+        response=store.request('PUT',f'/contents/{account_path(account) if account else PATH}',json=body)
         if response.status_code in (409,422):continue
         if response.status_code not in (200,201):raise RuntimeError('Position save failed. The draft is retained; no success has been assumed.')
         return value,response.json()['content']['sha']
     raise Conflict('Position records changed concurrently. Reload and reconcile before saving; the draft is retained.')
 
 
-def versions(store, branch=DEFAULT_BRANCH):
+def versions(store, branch=DEFAULT_BRANCH,account=None):
     check_branch(branch)
-    response=store.request('GET','/commits',params={'sha':branch,'path':PATH,'per_page':30})
+    response=store.request('GET','/commits',params={'sha':branch,'path':account_path(account) if account else PATH,'per_page':30})
     if response.status_code==404:return []
     if response.status_code!=200:raise RuntimeError('Position versions could not be loaded.')
     return [{'sha':c['sha'],'date':c['commit']['committer']['date']} for c in response.json()]

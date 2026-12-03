@@ -23,6 +23,11 @@ export default function({data,parentElement,setStateValue}) {
   const records=new Map(data.trades.map(t=>[t.id,t]));
   const legacyKey='ffa-position-draft-v2:'+data.account;
   const storeKey='ffa-position-draft-v3:'+data.account+':'+data.mode;
+  // Existing single-account drafts belong to Simulation, never Live Trading.
+  if(data.legacy_account){try{
+    const previous='ffa-position-draft-v3:'+data.legacy_account+':'+data.mode;
+    if(!localStorage.getItem(storeKey)&&localStorage.getItem(previous))localStorage.setItem(storeKey,localStorage.getItem(previous));
+  }catch{}}
   const quantityKey=legacyKey+':quantity';
   let tab;
   try { tab=sessionStorage.getItem('ffa-position-tab');if(!tab){tab=crypto.randomUUID();sessionStorage.setItem('ffa-position-tab',tab);} }
@@ -98,7 +103,7 @@ export default function({data,parentElement,setStateValue}) {
   host.append(error);
   if(data.mode==='history')host.append(toolbar);
   if(data.mode==='entry'){
-    const hint=document.createElement('div');hint.className='hint';hint.textContent='Paste rows from Excel, then Save Trades to submit this batch. Quantity is in days for USD/day TC contracts.';host.append(hint);
+    const hint=document.createElement('div');hint.className='hint';hint.textContent='Paste rows from Excel, then Save Trades to submit this batch. Quantity: days for USD/day; tonnes for USD/tonne. No lot-size multiplier is assumed.';host.append(hint);
   }
   const rowNodes=new Map();let entryRows=[];
   const notify=()=>window.dispatchEvent(new CustomEvent('ffa-position-draft',{detail:storeKey}));

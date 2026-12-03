@@ -29,8 +29,7 @@ def read_manifest(repo, credential_id, _token):
 @st.cache_data(max_entries=12, show_spinner=False)
 def read_history_year(repo, credential_id, revision, year, _token):
     # Archive revisions are immutable. Reuse the parsed year across date windows.
-    with connect(repo, _token) as storage:
-        raw = storage.read_file(f"{ARCHIVE_PATH}/{year}.csv.gz", revision)
+    raw = read_history_blob(repo,credential_id,revision,year,_token)
     if raw is None:
         raise RuntimeError("Historical data file is missing")
     rows = pd.read_csv(io.BytesIO(raw), compression="gzip", dtype=str, keep_default_na=False)
@@ -47,6 +46,13 @@ def read_history_year(repo, credential_id, revision, year, _token):
     return frame(rows)
 
 
+@st.cache_data(ttl=120,max_entries=32,show_spinner=False)
+def read_history_blob(repo,credential_id,revision,year,_token):
+    # Cache a missing-file response briefly as well, without caching an incomplete view.
+    with connect(repo,_token) as storage:
+        return storage.read_file(f'{ARCHIVE_PATH}/{year}.csv.gz',revision)
+
+
 @st.cache_data(max_entries=32, show_spinner=False)
 def read_history_scope(repo, credential_id, revision, year, vessel, product, _token):
     data = read_history_year(repo, credential_id, revision, year, _token)
@@ -58,11 +64,17 @@ def read_history_scope(repo, credential_id, revision, year, vessel, product, _to
 
 
 def read_history(repo, credential_id, revision, years, start, end, _token, vessel=None, product=None):
-    batches = []
+    batches = [];missing=[]
     for year in years:
-        data = read_history_scope(repo, credential_id, revision, year, vessel, product, _token)
+        try:data = read_history_scope(repo, credential_id, revision, year, vessel, product, _token)
+        except (RuntimeError, OSError):
+            missing.append(int(year));continue
         batches.append(data[data.quote_day.between(pd.Timestamp(start), pd.Timestamp(end))])
-    return pd.concat(batches, ignore_index=True) if batches else frame([])
+    result=pd.concat(batches, ignore_index=True) if batches else frame([])
+    if missing:
+        result.attrs['history_unavailable']=True
+        result.attrs['missing_years']=missing
+    return result
 
 
 def merge_history(fixed, rolling, history):

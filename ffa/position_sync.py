@@ -25,15 +25,15 @@ def contract_catalog(fixed,trades=(),today=None):
         info=metadata(row)
         # A Quantity in days already is the TC exposure. Do not multiply it by
         # the number of calendar/settlement days or assume an exchange lot size.
-        info.update(quantity_unit='days' if row.currency=='USD' and row.unit=='day' else None,
-                    multiplier=1.0 if row.currency=='USD' and row.unit=='day' else None,
+        info.update(quantity_unit=('days' if row.unit=='day' else 'tonnes') if row.currency=='USD' and row.unit in ('day','tonne') else None,
+                    multiplier=1.0 if row.currency=='USD' and row.unit in ('day','tonne') else None,
                     search=f'{row.vessel} {contract_label(row).split(" · ")[0]} · {row["product"]} · {row.currency}/{row.unit}')
         result[row.identity]=info
     for t in trades:
         if t['contract'] not in result:
             result[t['contract']]={k:t.get(k) for k in ('contract','vessel','product','currency','unit','tenor','delivery_start','delivery_end','label')}
-            result[t['contract']].update(quantity_unit='days' if t['currency']=='USD' and t['unit']=='day' else None,
-                                         multiplier=1.0 if t['currency']=='USD' and t['unit']=='day' else None,
+            result[t['contract']].update(quantity_unit=('days' if t['unit']=='day' else 'tonnes') if t['currency']=='USD' and t['unit'] in ('day','tonne') else None,
+                                         multiplier=1.0 if t['currency']=='USD' and t['unit'] in ('day','tonne') else None,
                                          search=f'{t["vessel"]} {t.get("label",t["contract"]).split(" · ")[0]} · {t["product"]} · {t["currency"]}/{t["unit"]}')
     counts={}
     for t in trades:counts[t['contract']]=counts.get(t['contract'],0)+1
@@ -61,7 +61,7 @@ def resolve_contract(text,catalog):
         exact=[c for c in catalog.values() if code==normalize(c['vessel']+' '+c['label'].split(' · ')[0])]
     if len(exact)!=1:raise ValueError('Select an unambiguous fixed contract including vessel and benchmark.')
     if exact[0]['quantity_unit'] is None or exact[0]['multiplier'] is None:
-        raise ValueError('The quantity unit or contract multiplier is unverified for this contract. Days-based TC contracts are supported.')
+        raise ValueError('The quantity unit or contract multiplier is unverified for this contract. Only verified USD/day (days) and USD/tonne (tonnes) exposures are supported.')
     return exact[0]
 
 
@@ -138,10 +138,10 @@ def validate_scope(payload,scope):
             if not isinstance(base,dict) or base.get('id')!=identity:raise ValueError('History deletions must retain the original transaction ID.')
 
 
-def sync_batch(store,payload,catalog,fixed,asof,branch,scope=None):
+def sync_batch(store,payload,catalog,fixed,asof,branch,scope=None,account=None):
     validate_scope(payload,scope)
     batch_id=(scope or 'edit')+'-'+digest(payload)
-    remote,sha=load(store,branch)
+    remote,sha=load(store,branch,account=account)
     if batch_id in remote.get('batches',{}):return remote,sha,batch_id
     local=build_batch(remote,payload,catalog,asof)
     if local==remote:return remote,sha,batch_id
@@ -156,5 +156,5 @@ def sync_batch(store,payload,catalog,fixed,asof,branch,scope=None):
             seq+=1
             next(t for t in merged['trades'] if t['id']==identity)['sequence']=seq
         validate_changes(latest['trades'],merged['trades'],fixed,asof,min(latest['settings']['loss_limit'],merged['settings']['loss_limit']))
-    result,sha=save(store,remote,local,branch,validate,batch_id=batch_id)
+    result,sha=save(store,remote,local,branch,validate,batch_id=batch_id,account=account)
     return result,sha,batch_id

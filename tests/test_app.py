@@ -20,7 +20,7 @@ def test_existing_sections_and_open_charts(app, vessel):
     plots = app.get("plotly_chart")
     assert len(plots) >= 3
     rendered = " ".join(item.value for item in app.markdown)
-    positions = [rendered.index(name) for name in ("Forecast</h2>", "Spot Market</h2>", "Forward Market</h2>", "Correlation</h2>")]
+    positions = [rendered.index(name) for name in ("Forecast</h2>", "Spot Market</h2>", "Forward Market</h2>", "Market Research</h2>")]
     assert positions == sorted(positions)
     assert not any(w.label == "Market view" for w in app.sidebar.radio)
     assert any({"Spot","MA5","MA20"}.issubset({t.get("name") for t in json.loads(p.proto.spec)["data"]}) for p in plots)
@@ -36,13 +36,11 @@ def test_unified_forward_views(app):
     for mode in ("Normalized","Difference","Ratio","Absolute"):
         next(w for w in app.get("segmented_control") if w.label == "Compare Mode").set_value(mode).run()
         assert not app.exception
-    next(w for w in app.get("segmented_control") if w.label == "Forward view").set_value("Forward Curve").run()
-    assert not app.exception
-    next(w for w in app.get("segmented_control") if w.label == "Forward view").set_value("Repricing").run()
-    assert not app.exception
-    next(w for w in app.get("segmented_control") if w.label == "Analysis").set_value("Heatmap").run()
-    assert not app.exception
-    assert app.dataframe
+    assert any('Forward curve' in w.value for w in app.markdown)
+    next(w for w in app.toggle if w.label=='Show repricing').set_value(True).run()
+    next(w for w in app.get('segmented_control') if w.label=='Analysis').set_value('Heatmap').run()
+    assert not app.exception and app.dataframe
+
 
 def test_research_navigation_and_timestamp_guard(app):
     next(w for w in app.toggle if w.label=='Enable custom analysis').set_value(True).run()
@@ -160,11 +158,15 @@ dashboard.main()
     result.secrets.update({"mode": "live", "github_repo": "test/repo", "github_reader_token": "synthetic"})
     result.run()
     assert not result.exception
-    before = float(result.metric[0].value.replace(",", ""))
+    import re
+    def latest_spot():
+        html=next(w.value for w in result.markdown if w.value.startswith("**Latest Spot**"))
+        return float(re.search(r">([0-9,]+\.[0-9]+)</div>",html).group(1).replace(",", ""))
+    before = latest_spot()
     previous_day = result.session_state["_market_workspace"].fixed.quote_day.max()
     next(widget for widget in result.button if widget.label == "Revise same-date prices").click().run()
     assert not result.exception
-    assert float(result.metric[0].value.replace(",", "")) == before + 100
+    assert latest_spot() == before + 100
     assert result.session_state["_market_workspace"].fixed.quote_day.max() == previous_day
 
 

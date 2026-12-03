@@ -136,3 +136,8 @@ The moving weighted-average ledger and Excel report engine are retained. Closing
 The default account loss limit is $25,000, yellow at 80% and red at 100%. New batches are checked fill by fill before storage and again after a concurrent merge. Red/incomplete valuation allows reductions/closes only; reversing or offsetting across contracts cannot bypass the limit. Historical migration imports past executed facts without suppressing them because of the current loss limit.
 
 Export Excel generates Daily Report, P&L History, Transaction History and BFA Prices on demand from the same confirmed ledger, retaining opening positions, original cost history, valuation dates and publication timestamps. The separate private migration package retains its original workbook and source-row migration marker; it is never included in the public application upload. Existing market collection and forecast journals are unchanged.
+
+
+## Comprehensive workbench update
+
+Core market charts now appear together; Market Research retains the automatic correlation heatmaps. Price Explorer supports a separate observed-pair Difference with trailing bands. Simulation and Live Trading are isolated; contract charts default to Current Position with All History available. Trade saves remain explicit and independent. See UPLOAD_GUIDE.md in the delivery package for private schedules, migration and permissions. Forecast formulas are unchanged.

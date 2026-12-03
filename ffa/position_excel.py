@@ -61,7 +61,7 @@ def preview(table, columns, catalog, existing, trader=None, default_vessel=None,
     return accepted,errors,duplicates
 
 
-def report(trades, fixed, start, end, vessels=None, contracts=None):
+def report(trades, fixed, start, end, vessels=None, contracts=None,account=None):
     """Replay before filtering, with an explicit opening valuation and predecessor quotes."""
     start,end=pd.Timestamp(start),pd.Timestamp(end)
     selected=[t for t in trades if (not vessels or t['vessel'] in vessels) and (not contracts or t['contract'] in contracts)]
@@ -70,7 +70,7 @@ def report(trades, fixed, start, end, vessels=None, contracts=None):
     opening_total=opening_history['Total P&L'].iloc[-1] if len(opening_history) else 0.0
     period=history[history.Date.between(start,end)].copy() if len(history) else history
     ending=history['Total P&L'].iloc[-1] if len(history) else 0.0
-    summary=pd.DataFrame([{'Item':'Period Start','Value':str(start.date())},{'Item':'Period End / Valuation Date','Value':str(end.date())},
+    summary=pd.DataFrame([{'Item':'Account','Value':account or 'Simulation'},{'Item':'Period Start','Value':str(start.date())},{'Item':'Period End / Valuation Date','Value':str(end.date())},
                           {'Item':'Opening Valuation Date','Value':str((start-pd.Timedelta(days=1)).date())},
                           {'Item':'Opening Cumulative P&L','Value':opening_total},{'Item':'Closing Cumulative P&L','Value':ending},
                           {'Item':'Period P&L','Value':ending-opening_total}])

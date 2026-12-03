@@ -4,7 +4,7 @@ import streamlit as st
 
 from .analytics import indicators, monthly_spot, seasonal, timeline, unit_label
 from .preferences import choice, toggle
-from .quote_views import changes, bars, recent_spot
+from .quote_views import changes, bars, recent_spot, UP, DOWN, FLAT
 from .ui import COLORS, VALUE_HOVER, bollinger_history, chart, date_axis, display, draw_segments, mark_rolls, series_name
 
 
@@ -33,26 +33,23 @@ def spot_analysis(local, days, bounds, key):
     if visible.empty:
         st.info("No Spot assessments in the selected dates.")
         return
-    last = visible.iloc[-1]
-    for column, title, container in zip(("price", "ma5", "ma20"), ("Spot", "MA5", "MA20"), st.columns(3)):
-        container.metric(title, f"{last[column]:,.2f}" if pd.notna(last[column]) else "—")
-    unit = unit_label(*leg[3:5])
-    st.caption(f"{unit} · Latest visible Spot assessment {visible.index[-1]:%d %b %Y}. "
-               "Lines join observed Spot points across closures; missing quotes are not filled. "
-               "Moving averages count valid quotation days.")
-    mode=choice('Chart',['Price','Daily Change'],key+'_chart','Price',control='segmented_control')
-    st.markdown("**Spot · MA5 / MA20 · Bollinger bands**" if mode=='Price' else '**Spot · Daily Change**')
-    fig = chart(unit, height=440)
-    if mode=='Daily Change':
-        bars(fig,changes(data).loc[bounds[0]:bounds[1]])
-        fig.add_hline(y=0,line_color='#abb9c4',line_width=1)
-    for column, name, index in (() if mode=='Daily Change' else (("lower","Lower band",3),("upper","Upper band",3),
-                                ("price", "Spot", 0), ("ma5", "MA5", 1), ("ma20", "MA20", 2))):
-        draw_segments(fig,data.loc[bounds[0]:bounds[1]],column,name,index,VALUE_HOVER,
-                      dash="dot" if column in ("lower","upper") else None)
-    date_axis(fig,bounds)
-    display(fig,key+"_trend")
-    if mode=='Price':st.caption("Bollinger bands: MA20 ± 2 population standard deviations.")
+    observed=changes(data).dropna(subset=['price'])
+    last=observed.iloc[-1];five=observed.price.iloc[-1]-observed.price.iloc[-6] if len(observed)>=6 else float('nan')
+    five_pct=100*five/observed.price.iloc[-6] if len(observed)>=6 and observed.price.iloc[-6]>0 else float('nan')
+    for container,(title,value) in zip(st.columns(5),[('Latest Spot',last.price),('Daily Change',last.change),('Daily Change %',last.change_pct),('5D Change',five),('5D Change %',five_pct)]):
+        text=(format(value,',.2f' if title=='Latest Spot' else '+,.2f')+('%' if '%' in title else '')) if pd.notna(value) else '—'
+        color='#243b52' if title=='Latest Spot' else UP if pd.notna(value) and value>0 else DOWN if pd.notna(value) and value<0 else FLAT
+        container.markdown(f'**{title}**<div style="font-size:1.55rem;color:{color}">{text}</div>',unsafe_allow_html=True)
+    unit=unit_label(*leg[3:5])
+    st.caption(f'{unit} · Latest assessment {observed.index[-1]:%d %b %Y}. Valid quotes only; no filled prices.')
+    st.markdown('**Spot · MA5 / MA20 · Bollinger bands**')
+    fig=chart(unit,height=440)
+    for column,name,index in [('lower','Lower band',3),('upper','Upper band',3),('price','Spot',0),('ma5','MA5',1),('ma20','MA20',2)]:
+        draw_segments(fig,data.loc[bounds[0]:bounds[1]],column,name,index,VALUE_HOVER,dash='dot' if column in ('lower','upper') else None)
+    date_axis(fig,bounds);display(fig,key+'_trend')
+    st.markdown('**Spot · Daily Change**')
+    fig=chart(unit,height=300);bars(fig,observed.loc[bounds[0]:bounds[1]])
+    fig.add_hline(y=0,line_color='#abb9c4',line_width=1);date_axis(fig,bounds);display(fig,key+'_daily')
     recent_spot(data,key)
 
 

@@ -48,7 +48,7 @@ def restore_preferences():
         pass
     for key, value in saved.items():
         if isinstance(key, str) and re.fullmatch(r"[0-9a-f]{12}", key):
-            memory.setdefault(key, value)
+            if key not in st.session_state.get("_ffa_touched_preferences", set()):memory[key] = value
     st.session_state["_ffa_browser_loaded"] = True
     for name in saved:
         prefix = "ffa_" + name
@@ -80,6 +80,7 @@ def _remember(key, default, decode, render, domain=None):
         value = st.session_state[widget_key]
         memory.pop(short, None)
         memory[short] = encode(value)
+        st.session_state.setdefault("_ffa_touched_preferences", set()).add(short)
 
     encoded = memory.get(short)
     restored = decode(encoded, default)
@@ -170,3 +171,12 @@ def calendar(label, key, default, earliest, latest, *, container=st):
             label, min_value=earliest, max_value=latest, key=widget_key, on_change=save,
         ),
     )
+
+
+def reset_preferences():
+    if st.sidebar.button('Reset preferences',key='reset_browser_preferences'):
+        st.session_state['_ffa_preferences']={}
+        st.session_state['_ffa_touched_preferences']=set()
+        for key in list(st.session_state):
+            if key.startswith('ffa_') and key not in ('ffa_browser_memory',):del st.session_state[key]
+        st.rerun()

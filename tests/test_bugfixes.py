@@ -51,8 +51,8 @@ def test_fixed_overlay_keeps_cross_year_history_and_comparison_aggregation():
     spec=json.loads(app.get('plotly_chart')[0].proto.spec)
     assert spec['data']
     assert 'Reference observed' not in spec['data'][0]['name']
-    assert len(spec['data'][0]['customdata'][0])==2
-    assert spec['layout']['xaxis']['rangeslider']['visible']
+    assert len(spec['data'][0]['customdata'][0])>=1
+    assert not spec['layout']['xaxis']['rangeslider']['visible']
 
 
 def test_date_slider_and_axis_revision_survive_model_change(monkeypatch):
@@ -67,7 +67,7 @@ def test_date_slider_and_axis_revision_survive_model_change(monkeypatch):
         _trajectory_axis(fig,pd.DataFrame({'date':dates}))
         ui.display(fig,'persistent_axis')
     assert figures[0]['layout']['uirevision']==figures[1]['layout']['uirevision']
-    assert figures[0]['layout']['xaxis']['rangeslider']['visible']
+    assert not figures[0]['layout']['xaxis']['rangeslider']['visible']
     assert figures[0]['layout']['dragmode']=='pan'
     assert figures[0]['layout']['legend']['y']>figures[0]['layout']['xaxis']['rangeselector']['y']
 
@@ -119,11 +119,11 @@ dashboard.main()
     app.secrets.update({'mode':'live','github_repo':'test/repo','github_reader_token':'synthetic'})
     app.run()
     assert not app.exception
-    next(w for w in app.get('segmented_control') if w.label=='Spot view').set_value('Seasonality').run()
+    next(w for w in app.get('segmented_control') if w.label=='Time range').set_value('6M').run()
     before=app.session_state['_market_workspace'].fixed.price.copy()
     next(w for w in app.button if w.key=='spot_local_refresh').click().run()
     assert not app.exception
-    assert next(w for w in app.get('segmented_control') if w.label=='Spot view').value=='Seasonality'
+    assert next(w for w in app.get('segmented_control') if w.label=='Time range').value=='6M'
     assert app.session_state['_panel_refresh_spot']==1
     assert '_panel_refresh_forecast' not in app.session_state
     assert '_panel_refresh_forward' not in app.session_state

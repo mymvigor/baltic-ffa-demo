@@ -8,6 +8,17 @@ import ffa.history as history
 from test_analysis import quotes
 
 
+def test_missing_archive_year_does_not_discard_other_real_observations(monkeypatch):
+    actual=quotes(pd.to_datetime(['2026-01-05']),[123],kind='Spot')
+    def read(repo,credential,revision,year,vessel,product,token):
+        if year==2025:raise RuntimeError('Historical data file is missing')
+        return actual
+    monkeypatch.setattr(history,'read_history_scope',read)
+    result=history.read_history('partial/repo','id','rev',(2025,2026),date(2025,1,1),date(2026,12,31),'unused')
+    assert result.price.tolist()==[123] and result.attrs['missing_years']==[2025]
+    assert result.attrs['history_unavailable'] is True
+
+
 def test_archive_year_cache_is_reused_without_changing_date_filters(monkeypatch):
     rows = quotes(pd.to_datetime(["2026-01-05", "2026-02-02"]), [10, 30], kind="Spot")
     compressed = gzip.compress(rows.to_csv(index=False, date_format="%Y-%m-%d").encode())

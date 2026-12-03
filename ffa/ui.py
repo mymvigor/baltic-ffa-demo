@@ -56,7 +56,7 @@ def date_axis(fig, bounds):
     fig.update_xaxes(type="date", range=[bounds[0] - padding, bounds[1] + padding],
                      hoverformat="%d %b %Y", nticks=7, showspikes=True, spikedash="dot",
                      spikecolor="#9caebc", spikemode="across", spikesnap="hovered data",
-                     rangeslider=dict(visible=True,thickness=.065,bgcolor="#edf2f6",bordercolor="#c9d6df",borderwidth=1))
+                     rangeslider=dict(visible=False,thickness=.065,bgcolor="#edf2f6",bordercolor="#c9d6df",borderwidth=1))
 
 
 def series_name(key, series, full=False):
