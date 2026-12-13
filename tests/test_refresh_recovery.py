@@ -82,3 +82,15 @@ dashboard.main()
     app.run();next(b for b in app.sidebar.button if b.label=='Update market data').click().run()
     assert not app.exception and app.session_state['cleared']
     assert any('Collection could not start; saved quotes reloaded' in w.value for w in app.warning)
+
+
+def test_current_quotes_and_failed_attempt_are_reported_separately():
+    app=AppTest.from_string('''
+from app import show_status
+show_status([{'vessel':'PMX','status':'failed','error':'Connection timed out (ConnectTimeout)',
+              'assessments':{'Spot':{'status':'Current'},'BFA':{'status':'Current'}}}], 'PMX',True,False)
+''',default_timeout=10).run()
+    assert not app.exception and any('Quotes current' in w.value for w in app.sidebar.markdown)
+    assert not any(w.value=='**Sync failed**' for w in app.sidebar.markdown)
+    assert any('Last collection attempt failed' in w.value for w in app.sidebar.caption)
+    assert any('ConnectTimeout' in w.value for w in app.sidebar.caption)

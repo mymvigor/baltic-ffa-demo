@@ -108,6 +108,11 @@ def show_status(status, vessel, live, fallback):
         if check.get('succeeded_at'):st.sidebar.caption(f"{kind} last sync · {pd.Timestamp(check['succeeded_at']):%d %b %H:%M} UTC")
     state = {"ok": "Up to date", "partial": "Partial update", "failed": "Sync failed",
              "pending": "Awaiting sync"}.get(row.get("status"), "Awaiting sync" if live else "Demo")
+    checks=list(row.get('assessments',{}).values())
+    if checks and all(c.get('status')=='Current' for c in checks):
+        state='Quotes current'
+        if row.get('status')=='failed':st.sidebar.caption('Last collection attempt failed; saved quote dates are current.')
+    if row.get('status')=='failed' and row.get('error'):st.sidebar.caption('Collection error: '+row['error'])
     if fallback:
         state = "Using last loaded data"
     attempted = row.get("attempted_at")
