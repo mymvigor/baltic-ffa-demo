@@ -1,5 +1,9 @@
 # FFA Workbench — local update and deployment
 
+## Market update repair
+
+Global **Update market data** is restored. Collection checks internal date gaps and uses bounded historical date-range requests; a pending recovery resumes after failure. Install both updated packages and configure `github_actions_token` (Actions read/write) for frontend-triggered collection. Private Actions and historical-data entitlement are still required; online jobs have not been verified from this environment. See DATA_UPDATE_FIX.md.
+
 ## What changed
 
 - Five areas: Forecast, Spot Market, Forward Market, Market Research and Position Management. Forecast calculation formulas and historical forecast records were not changed.

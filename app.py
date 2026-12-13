@@ -121,32 +121,48 @@ def show_status(status, vessel, live, fallback):
         st.sidebar.caption(f"Last synced · {pd.Timestamp(successful):%d %b %H:%M} UTC")
 
 
-def refresh_control(repo, token):
+def invalidate_market_views():
+    read_live.clear();read_manifest.clear()
+    for key in list(st.session_state):
+        if key=='_market_workspace' or key.startswith('_panel_workspace_'):st.session_state.pop(key,None)
+
+
+def refresh_control(repo, token=None):
     pending = st.session_state.get("_baltic_refresh")
     if pending is None:
-        if st.button("Sync market data", help="Fetch the latest Baltic assessments through GitHub Actions."):
+        if st.button("Update market data",key='global_market_update',help="Reload all saved quotes and, when configured, collect Baltic data and recover missing dates."):
+            if not token:
+                invalidate_market_views()
+                st.session_state['_baltic_result']='Saved quotes reloaded. Baltic collection requires github_actions_token with private repository Actions read/write access.'
+                st.session_state.pop('_baltic_error',None)
+                st.rerun()
             try:
-                run = start_refresh(repo, token)
+                with st.spinner('Starting Baltic collection…'):
+                    run = start_refresh(repo, token)
             except Exception as exc:
                 logging.warning("Baltic refresh dispatch unavailable: %s", type(exc).__name__)
-                st.warning("Could not start Baltic sync. Showing saved assessments.")
-                return
+                st.session_state['_baltic_result']='Collection could not start; saved quotes reloaded. '+(str(exc) if isinstance(exc,RuntimeError) else 'Check private repository Actions access.')
+                st.session_state['_baltic_error']=True
+                invalidate_market_views()
+                st.rerun()
             st.session_state["_baltic_refresh"] = run, time.monotonic()
             st.session_state.pop("_baltic_result", None)
+            st.session_state.pop('_baltic_error',None)
             st.rerun()
         result = st.session_state.get("_baltic_result")
         if result:
-            st.caption(result)
+            (st.warning if st.session_state.get('_baltic_error') else st.caption)(result)
         return
 
     @st.fragment(run_every="15s")
     def progress():
         run, started = pending
-        st.button("Sync market data", disabled=True, key="refresh_in_progress")
+        st.button("Update market data", disabled=True, key="refresh_in_progress")
         st.caption("Waiting for Baltic sync…")
         try:
             result = refresh_conclusion(repo, token, run)
         except Exception:
+            st.caption('Collection status could not be checked. Existing quotes remain available.')
             result = None
         if result or time.monotonic() - started > 1800:
             st.session_state.pop("_baltic_refresh", None)
@@ -154,7 +170,7 @@ def refresh_control(repo, token):
                 "success": "Baltic sync finished. See the assessment date below.",
                 None: "Baltic sync could not be confirmed. Showing saved assessments.",
             }.get(result, "Baltic sync reported a failure. Available assessments have been reloaded.")
-            read_live.clear()
+            invalidate_market_views()
             st.rerun()
 
     progress()
@@ -178,7 +194,9 @@ def main():
         vessel=st.session_state.get('_last_market_vessel','PMX') if selected_page=='POSITIONS' else selected_page
         if selected_page!='POSITIONS':st.session_state['_last_market_vessel']=vessel
         benchmark_area = st.container()
-        if live:st.caption('Saved quotes update automatically. Refresh reloads GitHub data.')
+        if live:
+            refresh_control(st.secrets.get('github_repo'),st.secrets.get('github_actions_token'))
+            st.caption('Saved quotes are checked automatically. Update market data also recovers missing dates when collection is configured.')
 
     archive = {}
     repo = credential_id = token = revision = data_revision = None
@@ -197,6 +215,16 @@ def main():
             saved = st.session_state.get("_last_feed")
             if saved is None:
                 st.error("Market data is temporarily unavailable.")
+                failed_at=time.monotonic()
+                @st.fragment(run_every='120s')
+                def retry_initial_feed():
+                    st.caption('Retrying automatically every two minutes. The global update button remains available.')
+                    if time.monotonic()-failed_at<100:return
+                    try:fresh=read_live(repo,credential_id,token)
+                    except Exception:return
+                    st.session_state['_last_feed']=fresh
+                    st.rerun(scope='app')
+                retry_initial_feed()
                 return
             fixed, rolling, status = saved[:3]
             data_revision = saved[3] if len(saved) > 3 else None
@@ -208,6 +236,7 @@ def main():
             st.warning("Historical assessments are temporarily unavailable. Showing the latest feed.")
     else:
         fixed, rolling, status, data_revision = read_demo()
+    if not isinstance(fixed,pd.DataFrame):fixed,rolling=frame(fixed),frame(rolling)
     if live:
         @st.fragment(run_every='120s')
         def watch_market():
@@ -224,6 +253,12 @@ def main():
         evaluated=audit({'quotes':dict(enumerate(fixed.to_dict('records'))),'status':{vessel:current_status}},vessel,failed=current_status.get('status')=='failed')
         status=[dict(s,assessments=evaluated) if s.get('vessel')==vessel else s for s in status]
     show_status(status, vessel, live, fallback)
+    if live and any(c.get('status') in ('Delayed','Failed') for c in evaluated.values()):
+        count=len(set(d for c in evaluated.values() for d in c.get('missing_dates',[])))
+        detail=f'{count} missing publication date(s)' if count else 'latest quotes or historical recovery are not verified'
+        st.warning(f'Saved market data is delayed or incomplete ({detail}). Prior quote dates remain visible. Use Update market data to retry collection and gap recovery.')
+        recovery_message=current_status.get('recovery',{}).get('message')
+        if recovery_message:st.caption('Historical recovery remains incomplete. Check the private Baltic Latest job logs and historical data entitlement.')
 
     if not isinstance(fixed, pd.DataFrame):
         fixed, rolling = frame(fixed), frame(rolling)
